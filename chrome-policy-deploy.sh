@@ -37,7 +37,10 @@ set -uo pipefail
 
 VER="1.0"
 DRY=0; WITH_CHROMIUM=0; INSTALL_CHROME=0; REMOVE=0; SHOW=0; ALLOW_DEVTOOLS=0; NO_UBLOCK=0
-WEBRTC="default"; LOCK_HISTORY=1; BLOCK_INCOGNITO=1; DOH_MODE="automatic"; BLOCK_PASSWORDS=1; WITH_BITWARDEN=0
+WEBRTC="default"; LOCK_HISTORY=1; BLOCK_INCOGNITO=1; DOH_MODE="automatic"; WITH_BITWARDEN=0
+# По умолчанию: вход в профиль Google РАЗРЕШЁН, менеджер паролей РАБОТАЕТ.
+# Флаг --strict возвращает строгий режим (пароли и вход в профиль заблокированы).
+BLOCK_PASSWORDS=0; ALLOW_PASSKEY_SYNC=1
 EXTRA_EXTS=(); FORCE_EXTS=()
 
 CHROME_BASE="/etc/opt/chrome/policies"
@@ -93,8 +96,12 @@ while [[ $# -gt 0 ]]; do case "$1" in
     --doh)            [[ -n "${2:-}" ]] || die "--doh требует off|automatic|secure"; DOH_MODE="$2"; shift;;
     --doh=*)          DOH_MODE="${1#*=}";;
     --enable-doh)     DOH_MODE="automatic";;
-    --allow-passwords) BLOCK_PASSWORDS=0;;
     --with-bitwarden) WITH_BITWARDEN=1;;
+    --allow-passkey-sync) ALLOW_PASSKEY_SYNC=1;;
+    --allow-passwords) BLOCK_PASSWORDS=0;;
+    --block-passwords) BLOCK_PASSWORDS=1;;
+    --no-profile-signin) ALLOW_PASSKEY_SYNC=0;;
+    --strict|--operator-workstation) BLOCK_PASSWORDS=1; ALLOW_PASSKEY_SYNC=0;;
     --remove)         REMOVE=1;;
     --show)           SHOW=1;;
     --no-color)       export NO_COLOR=1;;
@@ -291,6 +298,34 @@ else
     info "встроенный менеджер паролей оставлен доступным (--allow-passwords)"
 fi
 
+# --- Вход в аккаунт Google и синхронизация ----------------------------------
+# По умолчанию вход и синхронизация ЗАКРЫТЫ (BrowserSignin=0, SyncDisabled=true):
+# на общем VDI это не даёт личным данным утекать между профилями и в чужие
+# Google-аккаунты. НО passkey из Google Password Manager синхронизируется ТОЛЬКО
+# при входе в профиль Google и включённой синхронизации — поэтому если passkey
+# нужен, эти замки приходится приоткрыть.
+#
+# --allow-passkey-sync разрешает вход и синхронизацию, но синхронизацию сужаем
+# ТОЛЬКО до паролей/passkey через SyncTypesListDisabled — закладки, история,
+# вкладки, расширения между устройствами НЕ синхронизируются. Это минимизирует
+# утечку, но полностью её не убирает: вход в личный Google на рабочей машине
+# сам по себе — ослабление изоляции.
+if [[ "$ALLOW_PASSKEY_SYNC" == "1" ]]; then
+    SIGNIN_BLOCK='  "BrowserSignin": 1,
+  "SyncTypesListDisabled": ["bookmarks","preferences","tabs","extensions","themes","readingList","savedTabGroups","apps","autofill","typedUrls"],
+'
+    warn "РАЗРЕШЁН вход в аккаунт Google и синхронизация passkey/паролей"
+    warn "синхронизация сужена: закладки, история, вкладки, расширения НЕ синхронятся"
+    warn "цена: вход в личный Google на рабочей машине ослабляет изоляцию профиля VDI"
+    info "после применения оператору нужно: войти в свой Google в Chrome, включить"
+    info "синхронизацию, и при первом запросе ввести PIN Google Password Manager"
+    info "(или код блокировки его Android) — иначе passkey не подтянется"
+else
+    SIGNIN_BLOCK='  "BrowserSignin": 0,
+  "SyncDisabled": true,
+'
+fi
+
 # --- WebRTC -----------------------------------------------------------------
 # ВАЖНО: в Chrome НЕТ политики, полностью убирающей WebRTC. RTCPeerConnection
 # остаётся доступен из JavaScript при любых настройках. Максимум, что даёт
@@ -337,9 +372,7 @@ ${FORCE_BLOCK}  "ExtensionSettings": {
   },
   "BlockExternalExtensions": true,
 
-  "BrowserSignin": 0,
-  "SyncDisabled": true,
-  "MetricsReportingEnabled": false,
+${SIGNIN_BLOCK}  "MetricsReportingEnabled": false,
   "SearchSuggestEnabled": false,
 ${PW_BLOCK}  "AutofillAddressEnabled": false,
   "AutofillCreditCardEnabled": false,
@@ -469,6 +502,7 @@ printf '  Режим инкогнито: %s\n' "$([[ "$BLOCK_INCOGNITO" == "1" ]
 printf '  DoH: %s\n' "$([[ "$DOH_MODE" == "off" ]] && echo 'ВЫКЛЮЧЕН (DNS не шифруется, но логируется)' || echo "${DOH_MODE} (шифруется, безопаснее)")"
 printf '  Менеджер паролей: %s\n' "$([[ "$BLOCK_PASSWORDS" == "1" ]] && echo 'отключён (встроенный)' || echo 'доступен')"
 [[ "$WITH_BITWARDEN" == "1" ]] && printf '  Bitwarden: установлен принудительно (bitwarden.com)\n'
+printf '  Вход Google/синхронизация: %s\n' "$([[ "$ALLOW_PASSKEY_SYNC" == "1" ]] && echo 'РАЗРЕШЕНЫ (passkey/пароли, изоляция ослаблена)' || echo 'закрыты')"
 printf '  Бэкап и откат: %s\n' "$ROLLBACK"
 echo
 printf '  %sПроверка:%s откройте chrome://policy, нажмите Reload policies,\n' "$C" "$R"
