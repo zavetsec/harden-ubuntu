@@ -1,0 +1,25 @@
+name: lint
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n and ShellCheck (errors fail, warnings are listed)
+        run: |
+          set -e
+          git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+          git ls-files -z '*.sh' | xargs -0 shellcheck -S warning || true
+          git ls-files -z '*.sh' | xargs -0 shellcheck -S error
+      - name: Report stays self-contained
+        shell: bash
+        run: |
+          if git grep -nE 'fonts\.(googleapis|gstatic)\.com|<script[^>]+src=["'"'"']https?:|<link[^>]+href=["'"'"']https?:[^"'"'"']+\.css' -- '*.ps1' '*.sh' '*.py'; then
+            echo "::error::The HTML report must not load anything from the internet"; exit 1
+          fi

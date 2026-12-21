@@ -8,6 +8,7 @@
 ![deps](https://img.shields.io/badge/dependencies-none-2ea043)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![version](https://img.shields.io/badge/version-1.5-informational)
+[![lint](https://github.com/zavetsec/harden-ubuntu/actions/workflows/lint.yml/badge.svg)](https://github.com/zavetsec/harden-ubuntu/actions/workflows/lint.yml)
 
 **Highlights**
 
