@@ -7,7 +7,7 @@
 ![mode](https://img.shields.io/badge/default-dry--run%20(safe)-00cc6a)
 ![deps](https://img.shields.io/badge/dependencies-none-2ea043)
 ![license](https://img.shields.io/badge/license-MIT-blue)
-![version](https://img.shields.io/badge/version-1.5-informational)
+![version](https://img.shields.io/badge/version-1.6-informational)
 [![lint](https://github.com/zavetsec/harden-ubuntu/actions/workflows/lint.yml/badge.svg)](https://github.com/zavetsec/harden-ubuntu/actions/workflows/lint.yml)
 
 **Highlights**
@@ -217,6 +217,9 @@ sudo ./zavetsec-harden-ubuntu.sh --apply --role container-host
 sudo ./zavetsec-harden-ubuntu.sh --apply --only ssh,firewall
 sudo ./zavetsec-harden-ubuntu.sh --apply --skip firewall
 
+# Web server: ufw is default-deny, so name the ports that must stay reachable
+sudo ./zavetsec-harden-ubuntu.sh --apply --allow-ports 80,443
+
 # Audit into a specific directory, HTML only
 sudo ./zavetsec-harden-ubuntu.sh --audit --report-dir /var/log/zs-audit --format html
 ```
@@ -261,12 +264,12 @@ Because enforcement and audit share the same baseline, a FAIL list is exactly wh
 
 ## Profiles
 
-The role is auto-detected (`container` → `workstation` if a GUI is present → otherwise `server`; a `server` running `dockerd`/`kubelet` is promoted to `container-host`) or set with `--role`. `defaults` is the base; each named profile overrides only deltas.
+The role is auto-detected (`container` → `workstation` if a display manager or desktop session is installed → otherwise `server`; a `server` running `dockerd`/`kubelet`/`k3s` is promoted to `container-host`) or set with `--role`. `defaults` is the base; each named profile overrides only deltas.
 
 | Setting | `defaults` | `server` | `workstation` | `container-host` |
 |---|:---:|:---:|:---:|:---:|
 | Firewall default-deny | off | **on** | **on** | **off** (runtime owns rules) |
-| IP forwarding | off | off | off | **on** (required) |
+| IP forwarding | off¹ | off¹ | off¹ | **on** (required) |
 | `ptrace_scope` | 1 | 2 | 1 | 1 |
 | Unprivileged eBPF | off | off | **kept** | **kept** (CNI/Cilium) |
 | `usb-storage` | kept | disabled | kept | disabled |
@@ -276,6 +279,8 @@ The role is auto-detected (`container` → `workstation` if a GUI is present →
 | `PermitRootLogin` | prohibit-password | **no** | **no** | **no** |
 | `MaxSessions` | 4 | **2** | 4 | 4 |
 | Auto security upgrades | on | on | on | on |
+
+> ¹ Left alone with a warning if it is already on (VPN, VMs, containers). Force with `ZS_TUNE_FORCE_NO_FORWARDING=1`.
 
 > On `container-host`, Docker publishes ports via its own nftables rules that **bypass ufw** — the firewall module is intentionally off there, and the tool warns about it.
 
@@ -332,6 +337,7 @@ Run a subset with `--only` or exclude with `--skip`.
 --role <name>            override the auto-detected role
 --only <a,b,c>           run only these modules (by key)
 --skip <a,b,c>           skip these modules
+--allow-ports <a,b/proto> keep these ports open in ufw, e.g. 80,443,51820/udp
 --detect-only            print the detection summary and exit
 --report-dir <dir>       where to write audit reports (default: current dir)
 --format <txt|html|both> audit report format (default: both)
@@ -349,7 +355,7 @@ Run a subset with `--only` or exclude with `--skip`.
 
 ## Tunables
 
-Profiles are shell assignments in the `load_profile` function — edit them or add a new `case` branch.
+Set any of these in the environment (`sudo ZS_TUNE_SSH_DISABLE_PASSWORD=1 ./zavetsec-harden-ubuntu.sh --apply`); they win over the profile. For permanent changes edit `load_profile` or add a `case` branch.
 
 - **Modules:** `ZS_ENABLE_SYSCTL_KERNEL`, `ZS_ENABLE_SYSCTL_NETWORK`, `ZS_ENABLE_SSH`, `ZS_ENABLE_AUTH`, `ZS_ENABLE_FIREWALL`, `ZS_ENABLE_AUDITD`, `ZS_ENABLE_FILESYSTEM`, `ZS_ENABLE_SERVICES`, `ZS_ENABLE_EXTRAS`, `ZS_ENABLE_APPARMOR`, `ZS_ENABLE_MISC`.
 - **Password/login:** `ZS_TUNE_PASS_MAX_DAYS`, `ZS_TUNE_PASS_MIN_DAYS`, `ZS_TUNE_PASS_WARN_AGE`, `ZS_TUNE_UMASK`, `ZS_TUNE_YESCRYPT_COST`, `ZS_TUNE_SHA_ROUNDS`, `ZS_TUNE_PWQ_MINLEN`, `ZS_TUNE_PWQ_MINCLASS`, `ZS_TUNE_FAILLOCK_DENY`, `ZS_TUNE_FAILLOCK_UNLOCK`, `ZS_TUNE_ENABLE_FAILLOCK_PAM`.
@@ -425,7 +431,7 @@ And one earned in testing: **a hardening tool must never lie about what it did.*
 No. It's a baseline-conformance audit and enforcer. For formal CIS/STIG reporting, pair it with [Lynis](https://cisofy.com/lynis/) or `oscap`. (On a stock 24.04 desktop, applying the baseline typically moves the Lynis hardening index from ~60 to the mid-80s; the remaining suggestions are the deliberate non-goals above.)
 
 **Will it lock me out over SSH?**
-The design goes to real lengths to prevent that (drop-in config, `ssh -Q` crypto filtering, `sshd -t` with restore-from-backup, never disabling passwords without keys, always allowing the live SSH port before default-deny). Still — keep a second root session open on the first remote `--apply`.
+The design goes to real lengths to prevent that (drop-in config, `ssh -Q` crypto filtering, `sshd -t` with restore-from-backup, never disabling passwords without keys, never re-enabling them, keeping root key login when no other sudo user can log in, always allowing the live SSH port before default-deny). Still — keep a second root session open on the first remote `--apply`.
 
 **Why is the firewall off on container hosts?**
 Docker inserts its own nftables rules that bypass ufw. Manage container-host ingress at the runtime/orchestrator/cloud-SG layer.

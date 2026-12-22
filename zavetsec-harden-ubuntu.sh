@@ -23,12 +23,35 @@
 #    sudo ./zavetsec-harden-ubuntu.sh --audit --report-dir /var/log/zs-audit
 #    sudo ./zavetsec-harden-ubuntu.sh --only ssh,firewall --apply
 #    sudo ./zavetsec-harden-ubuntu.sh --skip firewall --apply
+#    sudo ./zavetsec-harden-ubuntu.sh --apply --allow-ports 80,443   # keep a web server reachable
 #    sudo ./zavetsec-harden-ubuntu.sh --list
 #    sudo bash <state-dir>/rollback.sh                 # revert a run
 # ============================================================================
 set -uo pipefail
 
-ZSVER="1.5-ubuntu"
+ZSVER="1.6-ubuntu"
+# v1.6 = fixes found by apply/reboot/rollback runs on 20.04, 22.04 and 24.04 VMs:
+#   * ssh: PasswordAuthentication is no longer written unless passwords are being
+#     disabled. The old line forced "yes" and re-enabled password logins on
+#     hosts (all cloud images) that had them off                     [CRITICAL]
+#   * ssh: PermitRootLogin no is applied only if another sudo-capable account
+#     can really log in; key-only mode needs a key on such an account [CRITICAL]
+#   * ssh: /run/sshd is created before sshd -t/-T. On 24.04 (ssh.socket) it is
+#     absent until the first connection: hardening silently reverted and the
+#     audit skipped all ssh checks yet scored 100%                   [CRITICAL]
+#   * detect: graphical.target is the default on Ubuntu SERVER too, so servers
+#     and Docker hosts became "workstation". A real desktop is now required;
+#     forwarding that is in use is never switched off                [CRITICAL]
+#   * rollback: files created by the run were restored half-written, cron dirs
+#     were copied into themselves, modes and ufw rules were not reverted
+#   * firewall: lists reachable services that will be cut off; --allow-ports;
+#     refuses to stack ufw on top of firewalld/nftables
+#   * services: .socket/.path units are stopped too (rpcbind kept listening)
+#   * server: ClientAliveCountMax 0 disables the timeout since OpenSSH 8.2 -> 2
+#   * cron.allow/at.allow readable by crontab/at; existing cron users kept
+#   * auditd: renameat2 (used by mv), arm64 syscall set, partial load detected
+#   * ZS_ENABLE_*/ZS_TUNE_* from the environment were silently ignored
+#   * audit and dry-run no longer create a state directory
 # v1.5 = merge of two divergent v1.4 branches:
 #   * ufw log_martians clobber root-caused (confirmed on 24.04): ufw ships
 #     ACTIVE net/ipv4/conf/{all,default}/log_martians=0 in its own
@@ -100,7 +123,7 @@ fi
 MODE="dryrun"                 # apply | dryrun | check
 PROFILE=""                    # auto from role if empty
 ROLE_OVERRIDE=""
-ONLY=""; SKIP=""; DETECT_ONLY=0; FORCE=0
+ONLY=""; SKIP=""; ALLOW_PORTS="${ZS_TUNE_ALLOW_PORTS:-}"; DETECT_ONLY=0; FORCE=0
 REPORT_DIR="."; FMT="both"           # audit report output dir & format (txt|html|both)
 RUN_TS="$(date +%Y%m%d-%H%M%S)"
 STATE_DIR="/var/log/zavetsec-harden/${RUN_TS}"
@@ -129,7 +152,8 @@ die() { log ERR "$*"; exit 1; }
 risk() { local l="$1"; shift; case "$l" in
     HIGH) log WARN "RISK[HIGH] $*";; MED) log INFO "RISK[MED]  $*";; *) log INFO "RISK[LOW]  $*";; esac; }
 
-record() { printf '%s\t%s\t%s\n' "$CURMOD" "$(_ts)" "$*" >> "$CHANGES" 2>/dev/null || true; }
+N_CHANGES=0
+record() { N_CHANGES=$((N_CHANGES+1)); is_apply || return 0; printf '%s\t%s\t%s\n' "$CURMOD" "$(_ts)" "$*" >> "$CHANGES" 2>/dev/null || true; }
 is_apply() { [[ "$MODE" == "apply" ]]; }
 
 run() { # execute only in apply mode
@@ -143,18 +167,28 @@ add_rollback() { # append a rollback line (apply mode only)
     printf '%s\n' "$*" >> "$ROLLBACK"
 }
 
+declare -A TOUCHED=()    # first state of a path wins: one rollback action per path
 backup() {
     local f="$1"; [[ -e "$f" ]] || return 0
     is_apply || return 0
+    [[ -n "${TOUCHED[$f]:-}" ]] && return 0
+    TOUCHED[$f]=1
     local dest="${BACKUP_DIR}${f}"
-    if [[ ! -e "$dest" ]]; then
-        mkdir -p "$(dirname "$dest")"
-        cp -a --preserve=all "$f" "$dest" 2>/dev/null || cp -p "$f" "$dest"
-        printf 'cp -a --preserve=all "%s" "%s" && echo "restored %s"\n' "$dest" "$f" "$f" >> "$ROLLBACK"
-        log INFO "backup: $f"
-    fi
+    mkdir -p "$(dirname "$dest")"
+    cp -a "$f" "$dest" || { log ERR "backup of $f failed"; return 1; }
+    printf 'cp -a "%s" "%s" && echo "restored %s"\n' "$dest" "$f" "$f" >> "$ROLLBACK"
+    log INFO "backup: $f"
 }
-backup_created() { is_apply || return 0; printf 'rm -f "%s" && echo "removed %s"\n' "$1" "$1" >> "$ROLLBACK"; }
+backup_created() { # path did not exist before this run
+    is_apply || return 0
+    [[ -n "${TOUCHED[$1]:-}" ]] && return 0
+    TOUCHED[$1]=1
+    printf 'rm -f "%s" && echo "removed %s"\n' "$1" "$1" >> "$ROLLBACK"
+}
+save_mode() { # remember owner and mode of a path (directories: recursively)
+    is_apply && [[ -e "$1" ]] || return 0
+    find "$1" -printf 'chown %U:%G "%p" 2>/dev/null; chmod %m "%p" 2>/dev/null\n' >> "$ROLLBACK"
+}
 
 # ============================================================================
 #  IDEMPOTENT CONFIG HELPERS
@@ -222,13 +256,21 @@ svc_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 # Capture via $() with a full-stream grep instead (reproduced: intermittent
 # "auditd/apparmor absent" audit WARNs on real hosts).
 svc_exists()  { [[ -n "$(systemctl list-unit-files "${1}*" 2>/dev/null | grep -F -- "$1")" ]]; }
+svc_units() { # NAME -> the service plus the socket/path units that would start it again
+    local u; echo "${1}.service"
+    for u in "${1}.socket" "${1}.path"; do svc_exists "$u" && echo "$u"; done; }
 disable_service() {
-    local svc="$1"; svc_exists "$svc" || { log INFO "service $svc absent"; return 0; }
-    if ! svc_enabled "$svc" && ! svc_active "$svc"; then log OK "service $svc already off"; return 0; fi
-    run_q systemctl disable --now "$svc"
-    is_apply && log OK "disabled service: $svc"
-    record "svc disable $svc"
-    add_rollback "systemctl enable --now \"$svc\" 2>/dev/null; echo \"re-enabled $svc\""
+    local svc="$1" u todo=(); svc_exists "$svc" || { log INFO "service $svc absent"; return 0; }
+    for u in $(svc_units "$svc"); do { svc_enabled "$u" || svc_active "$u"; } && todo+=("$u"); done
+    [[ ${#todo[@]} -eq 0 ]] && { log OK "service $svc already off"; return 0; }
+    for u in "${todo[@]}"; do
+        svc_enabled "$u" && add_rollback "systemctl enable \"$u\" 2>/dev/null; echo \"re-enabled $u\""
+        svc_active "$u"  && add_rollback "systemctl start \"$u\" 2>/dev/null"
+    done
+    run_q systemctl disable --now "${todo[@]}"
+    is_apply && systemctl stop "${todo[@]}" >/dev/null 2>&1   # --now does not stop SysV-generated units (apport on 20.04/22.04)
+    is_apply && log OK "disabled: ${todo[*]}"
+    record "svc disable ${todo[*]}"
 }
 mask_service() {
     local svc="$1"; run_q systemctl mask --now "$svc"
@@ -241,6 +283,9 @@ apt_installed() { dpkg -s "$1" >/dev/null 2>&1; }
 apt_install() {
     apt_installed "$1" && { log OK "pkg $1 present"; return 0; }
     if ! is_apply; then log DRY "would install: $1"; return 0; fi
+    if [[ -z "${APT_UPDATED:-}" ]]; then
+        APT_UPDATED=1; apt-get update >/dev/null 2>&1 || log WARN "apt-get update failed — installs may fail"
+    fi
     env DEBIAN_FRONTEND=noninteractive apt-get install -y "$1" >/dev/null 2>&1 \
         && { log OK "installed: $1"; record "apt install $1"; } \
         || log WARN "could not install $1 (apt update / network?)"
@@ -285,7 +330,8 @@ a_file_owner() { [[ -e "$2" ]] || { chk SKIP "$1" perms "$2 owner" "$3" absent; 
     _cmp "$1" perms "$2 owner" "$3" "$(stat -c '%U:%G' "$2" 2>/dev/null)"; }
 a_svc_off() {
     if ! svc_exists "$2"; then chk PASS "$1" services "$2 disabled" off absent; return; fi
-    local st en; svc_active "$2" && st=active || st=inactive; svc_enabled "$2" && en=enabled || en=disabled
+    local st=inactive en=disabled u
+    for u in $(svc_units "$2"); do svc_active "$u" && st="active(${u##*.})"; svc_enabled "$u" && en="enabled(${u##*.})"; done
     if [[ "$st" == inactive && "$en" == disabled ]]; then chk PASS "$1" services "$2 disabled" off "$en/$st"
     else chk FAIL "$1" services "$2 disabled" off "$en/$st"; fi
 }
@@ -303,9 +349,18 @@ a_kv() { # SEV FILE KEY EXPECTED   (accepts "key value" or "key = value")
     val="$(echo "$line" | sed -E "s/^[[:space:]]*${3}[[:space:]]*=?[[:space:]]*//" | sed 's/#.*//; s/[[:space:]]*$//')"
     _cmp "$1" config "$3" "$4" "$val" "${2##*/}"
 }
-a_sshd_init() { [[ "$(id -u)" -eq 0 ]] && command -v sshd >/dev/null 2>&1 && SSHD_EFFECTIVE="$(sshd -T 2>/dev/null)"; }
+sshd_effective() { # sshd -T; /run/sshd is absent on 24.04 until the first connection
+    local made=0; [[ -d /run/sshd ]] || { mkdir -m 755 /run/sshd 2>/dev/null && made=1; }
+    sshd -T 2>/dev/null
+    [[ $made == 1 ]] && rmdir /run/sshd 2>/dev/null; return 0
+}
+a_sshd_init() {
+    [[ "$(id -u)" -eq 0 ]] && command -v sshd >/dev/null 2>&1 || return 0
+    SSHD_EFFECTIVE="$(sshd_effective)"
+}
 a_sshd() { # SEV KEY(lowercase) EXPECTED
     command -v sshd >/dev/null 2>&1 || { chk SKIP "$1" ssh "$2" "$3" "sshd absent"; return; }
+    [[ -z "$SSHD_EFFECTIVE" && "$(id -u)" -eq 0 ]] && { chk FAIL "$1" ssh "$2" "$3" "sshd -T failed" "broken sshd config?"; return; }
     [[ -z "$SSHD_EFFECTIVE" ]] && { chk SKIP "$1" ssh "$2" "$3" "needs root (sshd -T)"; return; }
     local v; v="$(echo "$SSHD_EFFECTIVE" | awk -v k="$2" '$1==k{$1="";sub(/^ /,"");print;exit}')"
     [[ -z "$v" ]] && { chk WARN "$1" ssh "$2" "$3" "not reported"; return; }
@@ -353,7 +408,11 @@ detect() {
 
     # GUI / desktop?
     HAS_GUI="no"
-    { systemctl get-default 2>/dev/null | grep -q graphical; } && HAS_GUI="yes"
+    # graphical.target is the default target on Ubuntu Server as well — it says
+    # nothing. Look for a display manager or installed desktop sessions.
+    [[ -e /etc/systemd/system/display-manager.service ]] && HAS_GUI="yes"
+    compgen -G "/usr/share/xsessions/*.desktop" >/dev/null && HAS_GUI="yes"
+    compgen -G "/usr/share/wayland-sessions/*.desktop" >/dev/null && HAS_GUI="yes"
     apt_installed ubuntu-desktop 2>/dev/null && HAS_GUI="yes"
     [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && HAS_GUI="yes"
 
@@ -366,7 +425,7 @@ detect() {
     elif [[ "$IS_CONTAINER" == "yes" ]]; then ROLE="container-host"
     elif [[ "$HAS_GUI" == "yes" ]]; then ROLE="workstation"
     else ROLE="server"; fi
-    if [[ "$IS_CONTAINER" != "yes" ]] && { command -v dockerd >/dev/null 2>&1 || command -v kubelet >/dev/null 2>&1; }; then
+    if [[ "$IS_CONTAINER" != "yes" ]] && { command -v dockerd >/dev/null 2>&1 || command -v kubelet >/dev/null 2>&1 || command -v k3s >/dev/null 2>&1; }; then
         [[ "$ROLE" == "server" ]] && ROLE="container-host"
     fi
 
@@ -378,6 +437,8 @@ detect() {
     # take the LAST colon-field of the Local Address column — safe for [::]:22 / [::1]:2222
     command -v ss >/dev/null 2>&1 && \
         ports="$ports $(ss -tlnp 2>/dev/null | awk '/sshd/{n=split($4,a,":"); if(a[n] ~ /^[0-9]+$/) print a[n]}')"
+    # socket activation: systemd owns the port, not sshd
+    [[ "$SSH_SOCKET" == "yes" ]] && ports="$ports $(systemctl show ssh.socket -p Listen 2>/dev/null | sed -nE 's/^Listen=.*:([0-9]+) .*/\1/p' | tr '\n' ' ')"
     SSH_PORTS="$(echo "$ports" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -u | tr '\n' ' ' | xargs)"
     [[ -z "$SSH_PORTS" ]] && SSH_PORTS="22"
 }
@@ -431,7 +492,7 @@ load_profile() {
     # ---- delta per profile ----
     case "$PROFILE" in
         server)
-            ZS_ENABLE_FIREWALL=1; ZS_TUNE_SSH_PERMIT_ROOT="no"; ZS_TUNE_SSH_ALIVE_COUNT=0
+            ZS_ENABLE_FIREWALL=1; ZS_TUNE_SSH_PERMIT_ROOT="no"
             ZS_TUNE_SSH_MAXSESSIONS=2
             ZS_TUNE_PTRACE_SCOPE=2; ZS_TUNE_DISABLE_USB_STORAGE=1
             ZS_TUNE_DISABLE_SERVICES="avahi-daemon rpcbind cups cups-browsed bluetooth ModemManager" ;;
@@ -483,8 +544,22 @@ mod_sysctl-kernel() {
     else
         log INFO "fs.suid_dumpable left to apport (enabled by profile) — it sets 2 at boot"
     fi
+    # 20.04: procps ships protect-links.conf, which sorts AFTER 99-*. A file of
+    # the same name in /etc replaces it.
+    [[ -f /usr/lib/sysctl.d/protect-links.conf ]] && write_managed /etc/sysctl.d/protect-links.conf <<'EOF'
+# Managed by ZavetSec-Harden-Ubuntu: replaces /usr/lib/sysctl.d/protect-links.conf
+fs.protected_fifos = 2
+fs.protected_hardlinks = 1
+fs.protected_regular = 2
+fs.protected_symlinks = 1
+EOF
     apply_sysctl
     # note: user namespaces intentionally NOT disabled (snap/rootless/browser sandbox)
+}
+
+forwarding_in_use() { # live value is 1 and the admin did not insist on 0
+    [[ "$(tune FORCE_NO_FORWARDING 0)" == "1" ]] && return 1
+    [[ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null)" == "1" || "$(sysctl -n net.ipv6.conf.all.forwarding 2>/dev/null)" == "1" ]]
 }
 
 mod_sysctl-network() {
@@ -509,11 +584,15 @@ mod_sysctl-network() {
     set_sysctl net.ipv6.conf.default.accept_redirects 0
     set_sysctl net.ipv6.conf.all.accept_source_route 0
     set_sysctl net.ipv6.conf.default.accept_source_route 0
-    if [[ "$ROLE" == "workstation" ]]; then log INFO "workstation: leaving IPv6 RA at default (SLAAC)"
+    if [[ "$PROFILE" == "workstation" ]]; then log INFO "workstation: leaving IPv6 RA at default (SLAAC)"
+    elif [[ -n "$(ip -6 route show default 2>/dev/null | grep -E 'proto (ra|kernel)')" ]]; then
+        log WARN "IPv6 default route comes from router advertisements — leaving accept_ra alone"
     else set_sysctl net.ipv6.conf.all.accept_ra 0; set_sysctl net.ipv6.conf.default.accept_ra 0; fi
     if [[ "$(tune NET_FORWARDING 0)" == "1" ]]; then
         log INFO "forwarding kept ON (role=$ROLE — container/router networking)"
         set_sysctl net.ipv4.ip_forward 1
+    elif forwarding_in_use; then
+        log WARN "IP forwarding is ON and in use (containers, VMs, VPN or router) — leaving it on. Force off: ZS_TUNE_FORCE_NO_FORWARDING=1"
     else
         set_sysctl net.ipv4.ip_forward 0
         set_sysctl net.ipv6.conf.all.forwarding 0
@@ -527,6 +606,15 @@ mod_sysctl-network() {
     log INFO "blacklisting uncommon net protocols (dccp/sctp/rds/tipc)"
     local pr; for pr in $(tune NET_PROTO_BLACKLIST "dccp sctp rds tipc"); do disable_module "$pr"; done
     apply_sysctl
+    # conf/all does not override existing interfaces for redirects (kernel ORs
+    # them) — set live interfaces now instead of only after the next reboot
+    if is_apply; then
+        local c k; for c in /proc/sys/net/ipv4/conf/*/ /proc/sys/net/ipv6/conf/*/; do
+            for k in accept_redirects secure_redirects send_redirects accept_source_route; do
+                [[ -w "$c$k" ]] && echo 0 >"$c$k" 2>/dev/null
+            done
+        done
+    fi
     # detect external sysctl clobber (seen in the wild: value reverted after apply)
     if is_apply; then
         local lm; lm="$(sysctl -n net.ipv4.conf.all.log_martians 2>/dev/null)"
@@ -551,23 +639,44 @@ mod_ssh() {
     _filter() { local q="$1"; shift; local sup out=""; sup="$(ssh -Q "$q" 2>/dev/null)" || { echo "$*"; return; }
         local a; for a in "$@"; do grep -qx "$a" <<<"$sup" && out+="${out:+,}$a"; done; echo "$out"; }
     local KEX CIPH MACS
-    KEX="$(_filter kex sntrup761x25519-sha512@openssh.com curve25519-sha256 curve25519-sha256@libssh.org diffie-hellman-group16-sha512 diffie-hellman-group18-sha512)"
+    KEX="$(_filter kex mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com curve25519-sha256 curve25519-sha256@libssh.org diffie-hellman-group16-sha512 diffie-hellman-group18-sha512)"
     CIPH="$(_filter cipher chacha20-poly1305@openssh.com aes256-gcm@openssh.com aes128-gcm@openssh.com aes256-ctr aes192-ctr aes128-ctr)"
     MACS="$(_filter mac hmac-sha2-512-etm@openssh.com hmac-sha2-256-etm@openssh.com umac-128-etm@openssh.com)"
 
-    local DIS_PW; DIS_PW="$(tune SSH_DISABLE_PASSWORD 0)"; local KEYS=0
-    [[ -s /root/.ssh/authorized_keys ]] && KEYS=1
-    while IFS=: read -r _u _x _uid _g _c home _s; do [[ -s "${home}/.ssh/authorized_keys" ]] && KEYS=1; done \
-        < <(getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<65534')
-    local PWLINE="PasswordAuthentication yes   # kept: no SSH keys found (lockout guard)"
-    if [[ "$DIS_PW" == "1" ]]; then
-        if [[ "$KEYS" == "1" ]]; then PWLINE="PasswordAuthentication no"; log OK "keys present — enforcing key-only"
-        else risk HIGH "SSH_DISABLE_PASSWORD=1 but NO authorized_keys — NOT disabling passwords"; fi
-    fi
     local PR MA MS GR AI AC TF X11 TKA
     PR="$(tune SSH_PERMIT_ROOT prohibit-password)"; MA="$(tune SSH_MAXAUTH 3)"; MS="$(tune SSH_MAXSESSIONS 4)"
     GR="$(tune SSH_GRACE 30)"; AI="$(tune SSH_ALIVE_INTERVAL 300)"; AC="$(tune SSH_ALIVE_COUNT 2)"
     TF="$(tune SSH_ALLOW_TCP_FWD no)"; X11="$(tune SSH_X11 no)"; TKA="$(tune SSH_TCP_KEEPALIVE no)"
+
+    # Lockout guards. ADMIN_KEY: a sudo-capable user has an SSH key.
+    # ADMIN_PW: a sudo-capable user has a password and sshd accepts passwords.
+    local EFF CUR_PW ADMIN_KEY=0 ADMIN_PW=0 ROOT_KEY=0 u uid home shell
+    # upgrade from <=1.5: our own forced "yes" must not count as the admin's choice
+    if is_apply && grep -qs "kept: no SSH keys found" "$DROPIN"; then
+        backup "$DROPIN"; rm -f "$DROPIN"; log WARN "removing the PasswordAuthentication yes that v1.5 had forced"
+    fi
+    EFF="$(sshd_effective)"; CUR_PW="$(awk '$1=="passwordauthentication"{print $2}' <<<"$EFF")"
+    [[ -s /root/.ssh/authorized_keys ]] && ROOT_KEY=1
+    while IFS=: read -r u _ uid _ _ home shell; do
+        [[ "$uid" -ge 1000 && "$uid" -lt 65534 && "$shell" != */nologin && "$shell" != */false ]] || continue
+        [[ -n "$(LC_ALL=C sudo -n -l -U "$u" 2>/dev/null | grep -E '\(ALL([ :]|\))')" ]] || continue
+        [[ -s "${home}/.ssh/authorized_keys" ]] && ADMIN_KEY=1
+        [[ "$CUR_PW" == "yes" && "$(LC_ALL=C passwd -S "$u" 2>/dev/null | awk '{print $2}')" == P* ]] && ADMIN_PW=1
+    done < <(getent passwd)
+
+    local PWLINE="" DIS_PW; DIS_PW="$(tune SSH_DISABLE_PASSWORD 0)"
+    if [[ "$DIS_PW" == "1" ]]; then
+        if [[ "$ADMIN_KEY" == "1" ]]; then PWLINE="PasswordAuthentication no"; ADMIN_PW=0; log OK "admin key present — enforcing key-only"
+        elif [[ "$ROOT_KEY" == "1" ]]; then PWLINE="PasswordAuthentication no"; ADMIN_PW=0; log WARN "only root has a key — key-only enforced, root key login stays allowed"
+        else risk HIGH "SSH_DISABLE_PASSWORD=1 but no usable authorized_keys — NOT disabling passwords"; fi
+    else log INFO "PasswordAuthentication left as configured (now: ${CUR_PW:-unknown})"; fi
+
+    if [[ "$PR" == "no" && "$ADMIN_KEY$ADMIN_PW" == "00" ]]; then
+        if [[ "$ROOT_KEY" == "1" ]]; then PR="prohibit-password"
+            risk HIGH "no other sudo user can log in over SSH — root KEY login stays allowed. Create one, add its key, run again."
+        else PR=""
+            risk HIGH "no sudo user can log in over SSH and root has no key — PermitRootLogin NOT changed."; fi
+    fi
 
     run mkdir -p "$DIR"
     if ! grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$MAIN" 2>/dev/null; then
@@ -580,11 +689,13 @@ mod_ssh() {
     # focal ships 8.2 which rejects the new name (sshd -t would fail and self-revert).
     local KBDLINE="KbdInteractiveAuthentication no"
     [[ "${UB_VER%%.*}" =~ ^[0-9]+$ && "${UB_VER%%.*}" -lt 22 ]] && KBDLINE="ChallengeResponseAuthentication no"
+    if grep -qiE '^authenticationmethods .*keyboard-interactive' <<<"$EFF"; then
+        KBDLINE=""; log WARN "keyboard-interactive is part of AuthenticationMethods (2FA) — left enabled"
+    fi
 
-    { cat <<EOF
+    write_managed "$DROPIN" < <(cat <<EOF
 # Managed by ZavetSec-Harden-Ubuntu. Do not edit by hand.
-# Generated: $(_ts)
-PermitRootLogin ${PR}
+${PR:+PermitRootLogin ${PR}}
 ${PWLINE}
 PermitEmptyPasswords no
 ${KBDLINE}
@@ -607,10 +718,11 @@ Banner /etc/issue.net
 EOF
     [[ -n "$KEX"  ]] && echo "KexAlgorithms ${KEX}"
     [[ -n "$CIPH" ]] && echo "Ciphers ${CIPH}"
-    [[ -n "$MACS" ]] && echo "MACs ${MACS}"; } | write_managed "$DROPIN"
+    [[ -n "$MACS" ]] && echo "MACs ${MACS}")
 
     if is_apply; then
         local SSHD_ERR="${STATE_DIR}/sshd_t.err"
+        mkdir -p -m 755 /run/sshd     # needed by sshd -t before the first connection
         if sshd -t 2>"$SSHD_ERR"; then
             log OK "sshd -t passed"
             # 24.04 socket-activation aware
@@ -618,8 +730,9 @@ EOF
                 systemctl daemon-reload 2>/dev/null
                 systemctl restart ssh.socket 2>/dev/null && log OK "ssh.socket restarted" || log WARN "restart ssh.socket manually"
             fi
-            systemctl reload ssh 2>/dev/null || systemctl reload ssh.service 2>/dev/null \
-                && log OK "ssh reloaded (sessions untouched)" || log WARN "reload ssh manually"
+            if [[ "$SSH_SOCKET" == "yes" ]] && ! svc_active ssh.service; then log OK "sshd starts with the new config on the next connection"
+            elif systemctl reload ssh 2>/dev/null; then log OK "ssh reloaded (sessions untouched)"
+            else log WARN "reload ssh manually"; fi
         else
             log ERR "sshd -t FAILED — reverting drop-in:"; sed 's/^/    /' "$SSHD_ERR" | while read -r l; do log ERR "$l"; done
             local bkp="${BACKUP_DIR}${DROPIN}"
@@ -736,11 +849,32 @@ EOF
     fi
 }
 
+exposed_ports() { # PORT/PROTO=PROCESS reachable from outside, minus ssh, --allow-ports and services we stop
+    command -v ss >/dev/null 2>&1 || return 0
+    local off; off=" $(tune DISABLE_SERVICES "") "
+    ss -Htulnp 2>/dev/null | awk '{n=split($5,a,":"); p=a[n]; h=substr($5,1,length($5)-length(p)-1);
+        if (h ~ /^(127\.|\[::1\]|\[::ffff:127\.)/ || h ~ /%/) next
+        q="?"; if (match($0,/\(\("[^"]+"/)) q=substr($0,RSTART+3,RLENGTH-4); print p"/"$1"="q}' | sort -u |
+    while IFS='=' read -r pp proc; do
+        [[ " $SSH_PORTS " == *" ${pp%/*} "* && "$pp" == */tcp ]] && continue
+        [[ ",${ALLOW_PORTS// /,}," == *",${pp},"* || ",${ALLOW_PORTS// /,}," == *",${pp%/*},"* ]] && continue
+        [[ "$off" == *" $proc "* || ( "$proc" == avahi* && "$off" == *avahi* ) || ( "$proc" == cups* && "$off" == *cups* ) ]] && continue
+        [[ "$pp" == 111/* && "$off" == *" rpcbind "* ]] && continue
+        [[ "$proc" == "dhclient" || "$pp" == "68/udp" || "$pp" == "546/udp" ]] && continue
+        echo "$pp($proc)"
+    done
+}
+
 mod_firewall() {
     enabled FIREWALL || { log INFO "disabled by profile (expected on container-host)"; return 0; }
     local P="$SSH_PORTS"
     log INFO "will keep SSH port(s) open: $P"
     risk HIGH "applying default-deny inbound via ufw. SSH/lo/established preserved."
+    if svc_active firewalld || { svc_active nftables && [[ "$FW" != "ufw-active" ]]; }; then
+        log WARN "firewalld/nftables already manages this host — NOT enabling ufw on top of it"; return 0
+    fi
+    local EXP; EXP="$(exposed_ports | xargs)"
+    [[ -n "$EXP" && "$FW" != "ufw-active" ]] && risk HIGH "these services will become UNREACHABLE from outside: ${EXP}. Keep them with --allow-ports, e.g. --allow-ports 80,443"
     apt_install ufw
     command -v ufw >/dev/null 2>&1 || { log WARN "ufw unavailable — aborting firewall module"; return 0; }
     # snapshot pre-run ufw ruleset so rollback restores it instead of killing
@@ -752,9 +886,17 @@ mod_firewall() {
         fi
         add_rollback "cp -a \"${BACKUP_DIR}/etc-ufw-pre/.\" /etc/ufw/ 2>/dev/null && ufw reload >/dev/null 2>&1; echo \"ufw rules restored (was active pre-run)\""
     else
-        add_rollback "ufw --force disable; echo \"ufw disabled (rollback: was inactive pre-run)\""
+        add_rollback "ufw --force disable >/dev/null; echo \"ufw disabled (rollback: was inactive pre-run)\""
     fi
+    # default policies live in /etc/default/ufw, rules in user*.rules
+    [[ "$FW" == "ufw-active" ]] || { backup /etc/ufw/user.rules; backup /etc/ufw/user6.rules; backup /etc/ufw/ufw.conf; }
+    backup /etc/default/ufw
+    [[ "$FW" == "ufw-active" ]] && add_rollback "ufw reload >/dev/null 2>&1"
     local p; for p in $P; do run_q ufw allow "${p}/tcp"; done
+    for p in ${ALLOW_PORTS//,/ }; do
+        [[ "$p" =~ ^[0-9]+(:[0-9]+/(tcp|udp)|/(tcp|udp))?$ ]] || { log ERR "--allow-ports: bad port '$p'"; continue; }
+        run_q ufw allow "$p" && log OK "allowed: $p"
+    done
     run_q ufw default deny incoming
     run_q ufw default allow outgoing
     run_q ufw logging on
@@ -784,6 +926,7 @@ mod_firewall() {
     is_apply && log OK "ufw: default-deny incoming, ssh allowed, enabled"
     record "ufw default-deny (ssh:$P)"
     [[ "$ROLE" == "container-host" ]] && risk HIGH "NOTE: Docker bypasses ufw via its own nftables chains — ufw will NOT filter container-published ports."
+    return 0
 }
 
 mod_auditd() {
@@ -794,9 +937,13 @@ mod_auditd() {
     [[ -d "$RD" ]] || { log WARN "$RD missing — auditd installed? skipping"; return 0; }
     RF="${RD}/99-zavetsec.rules"
     local E=1; [[ "$(tune AUDIT_IMMUTABLE 0)" == "1" ]] && E=2
-    write_managed "$RF" <<EOF
+    # arm64 has no legacy syscalls: one unknown name makes auditctl drop the rule
+    _arch_rules() { if [[ "$(uname -m)" == "aarch64" ]]; then
+        sed -E '/arch=b64/{s/\b(open|creat|chmod|chown|lchown|unlink|rename),//g; s/,(open|creat|chmod|chown|lchown|unlink|rename)\b//g}'; else cat; fi; }
+    write_managed "$RF" < <(_arch_rules <<EOF
 ## ZavetSec-Harden-Ubuntu auditd baseline (CIS/STIG-aligned)
 -D
+-c
 -b 8192
 -f 1
 --backlog_wait_time 60000
@@ -835,8 +982,8 @@ mod_auditd() {
 -a always,exit -F arch=b32 -S open,openat,creat,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=4294967295 -k access
 -a always,exit -F arch=b64 -S mount -F auid>=1000 -F auid!=4294967295 -k mounts
 -a always,exit -F arch=b32 -S mount -F auid>=1000 -F auid!=4294967295 -k mounts
--a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat -F auid>=1000 -F auid!=4294967295 -k delete
--a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat -F auid>=1000 -F auid!=4294967295 -k delete
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2 -F auid>=1000 -F auid!=4294967295 -k delete
+-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat,renameat2 -F auid>=1000 -F auid!=4294967295 -k delete
 -w /sbin/insmod -p x -k modules
 -w /sbin/rmmod -p x -k modules
 -w /sbin/modprobe -p x -k modules
@@ -847,12 +994,14 @@ mod_auditd() {
 -a always,exit -F path=/usr/bin/passwd -F perm=x -F auid>=1000 -F auid!=4294967295 -k privileged
 -e ${E}
 EOF
+)
     if is_apply; then
         run_q systemctl enable auditd
-        command -v augenrules >/dev/null 2>&1 && { augenrules --load 2>"${STATE_DIR}/augenrules.err" && log OK "audit rules loaded" || log WARN "augenrules issues (see ${STATE_DIR}/augenrules.err)"; }
+        command -v augenrules >/dev/null 2>&1 && { augenrules --load >/dev/null 2>"${STATE_DIR}/augenrules.err" && log OK "audit rules loaded" || log WARN "augenrules issues (see ${STATE_DIR}/augenrules.err)"; }
         systemctl restart auditd 2>/dev/null || service auditd restart 2>/dev/null || log WARN "restart auditd manually"
         [[ "$E" == "2" ]] && risk MED "audit immutable (-e 2): REBOOT needed before rules change again"
     else log DRY "would install auditd, write ${RF}, augenrules --load, restart auditd (-e ${E})"; fi
+    return 0
 }
 
 mod_filesystem() {
@@ -864,6 +1013,7 @@ mod_filesystem() {
         else
             backup /etc/fstab
             ensure_line /etc/fstab "tmpfs   /dev/shm   tmpfs   defaults,nodev,nosuid,noexec   0 0"
+            add_rollback "mount -o remount,$(findmnt -rno OPTIONS /dev/shm | tr ',' '\n' | grep -qx noexec && echo noexec || echo exec) /dev/shm"
             if run_q mount -o remount,nodev,nosuid,noexec /dev/shm; then
                 is_apply && log OK "/dev/shm remounted hardened"
             else log WARN "/dev/shm hardened at next boot"; fi
@@ -958,6 +1108,7 @@ mod_apparmor() {
         log INFO "AppArmor profiles loaded=${loaded}, complain=${comp}"
         [[ "$comp" =~ ^[1-9] ]] && risk MED "some profiles in complain mode — review before aa-enforce"
     fi
+    return 0
 }
 
 mod_misc() {
@@ -979,9 +1130,22 @@ EOF
 Disconnect IMMEDIATELY if you are not an authorized user.'
     local f; for f in /etc/issue /etc/issue.net; do write_managed "$f" <<<"$BANNER"; done
 
-    for a in /etc/cron.allow /etc/at.allow; do [[ -e "$a" ]] || { run touch "$a"; backup_created "$a"; }; run chmod 600 "$a" 2>/dev/null || true; done
+    # crontab is setgid crontab, at is setgid daemon: with 600 root:root they
+    # cannot read the list and refuse even the users named in it.
+    local a g own d x
+    for a in /etc/cron.allow:crontab /etc/at.allow:daemon; do
+        g="${a#*:}"; a="${a%:*}"; getent group "$g" >/dev/null && own="root:$g" || own="root:root"
+        if [[ -e "$a" ]]; then save_mode "$a"; else
+            backup_created "$a"
+            if is_apply; then
+                if [[ "$g" == crontab ]]; then ls /var/spool/cron/crontabs 2>/dev/null | grep -vx root >"$a"; else : >"$a"; fi
+                [[ -s "$a" ]] && log INFO "$a: kept existing cron users: $(xargs <"$a")"
+            fi
+        fi
+        run chown "$own" "$a"; run chmod 640 "$a"
+    done
     for d in /etc/crontab /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly; do
-        [[ -e "$d" ]] && { backup "$d" 2>/dev/null; run chmod -R go-rwx "$d" 2>/dev/null || true; }; done
+        [[ -e "$d" ]] && { save_mode "$d"; run chmod -R go-rwx "$d" 2>/dev/null || true; }; done
     for x in /etc/cron.deny /etc/at.deny; do [[ -e "$x" ]] && { backup "$x"; run rm -f "$x"; }; done
     risk MED "empty cron.allow/at.allow = allow-list: non-root users LOSE cron/at until explicitly added"
     log OK "cron/at restricted to allow-list"
@@ -1026,6 +1190,7 @@ EOF
     fi
 
     # Ubuntu shadow perms: 640 root:shadow (fixed)
+    for f in /etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/ssh/sshd_config; do save_mode "$f"; done
     run chmod 644 /etc/passwd 2>/dev/null; run chmod 644 /etc/group 2>/dev/null
     run chmod 600 /etc/ssh/sshd_config 2>/dev/null
     for f in /etc/shadow /etc/gshadow; do
@@ -1070,7 +1235,9 @@ audit_sysctl-network() {
     a_sysctl MED net.ipv4.tcp_syncookies 1
     a_sysctl LOW net.ipv4.tcp_rfc1337 1
     a_sysctl MED net.ipv6.conf.all.accept_redirects 0
-    a_sysctl MED net.ipv4.ip_forward "$(tune NET_FORWARDING 0)"
+    if [[ "$(tune NET_FORWARDING 0)" == "0" ]] && forwarding_in_use; then
+        chk WARN MED sysctl net.ipv4.ip_forward 0 1 "in use (containers/VMs/VPN?) — not changed by --apply"
+    else a_sysctl MED net.ipv4.ip_forward "$(tune NET_FORWARDING 0)"; fi
     local bl=/etc/modprobe.d/zavetsec-harden.conf pr
     for pr in $(tune NET_PROTO_BLACKLIST "dccp sctp rds tipc"); do
         if [[ -f "$bl" ]] && grep -q "install ${pr} /bin/true" "$bl"; then
@@ -1139,8 +1306,9 @@ audit_auditd() {
     a_svc_on MED auditd
     if [[ "$(id -u)" -eq 0 ]] && command -v auditctl >/dev/null 2>&1; then
         local nr; nr="$(auditctl -l 2>/dev/null | grep -vc 'No rules')"
-        [[ "${nr:-0}" -gt 1 ]] && chk PASS MED auditd "rules loaded" ">0" "${nr} rules" \
-            || chk FAIL MED auditd "rules loaded" ">0" "${nr:-0}"
+        local want=1; [[ -f /etc/audit/rules.d/99-zavetsec.rules ]] && want="$(grep -c '^-[aw]' /etc/audit/rules.d/99-zavetsec.rules)"
+        [[ "${nr:-0}" -ge "$want" ]] && chk PASS MED auditd "rules loaded" ">=${want}" "${nr} rules" \
+            || chk FAIL MED auditd "rules loaded" ">=${want}" "${nr:-0}"
     else chk SKIP LOW auditd "rules loaded" ">0" "needs root"; fi
     [[ -f /etc/audit/rules.d/99-zavetsec.rules ]] && chk PASS LOW auditd "baseline ruleset file" present present \
         || chk WARN LOW auditd "baseline ruleset file" present absent
@@ -1436,6 +1604,7 @@ while [[ $# -gt 0 ]]; do case "$1" in
     --role) ROLE_OVERRIDE="$2"; shift;; --role=*) ROLE_OVERRIDE="${1#*=}";;
     --only) ONLY="$2"; shift;; --only=*) ONLY="${1#*=}";;
     --skip) SKIP="$2"; shift;; --skip=*) SKIP="${1#*=}";;
+    --allow-ports) ALLOW_PORTS="$2"; shift;; --allow-ports=*) ALLOW_PORTS="${1#*=}";;
     --state-dir) STATE_DIR="$2"; shift;; --state-dir=*) STATE_DIR="${1#*=}";;
     --detect-only) DETECT_ONLY=1;; --force) FORCE=1;;
     --list) list_modules; exit 0;; --no-color) export NO_COLOR=1;;
@@ -1443,19 +1612,37 @@ while [[ $# -gt 0 ]]; do case "$1" in
     *) echo "unknown arg: $1" >&2; exit 2;;
 esac; shift; done
 
-if ! mkdir -p "${STATE_DIR}/backup" 2>/dev/null; then
-    # non-root audit/dry-run: /var/log not writable — fall back quietly
-    STATE_DIR="${TMPDIR:-/tmp}/zavetsec-harden/${RUN_TS}"
-    mkdir -p "${STATE_DIR}/backup" 2>/dev/null || { echo "ERR: cannot create state dir" >&2; exit 1; }
-    STATE_DIR_FALLBACK=1
+for m in ${ONLY//,/ } ${SKIP//,/ }; do
+    [[ " ${MODULES[*]} " == *" $m "* ]] || { echo "unknown module: $m (see --list)" >&2; exit 2; }
+done
+[[ "$MODE" == "apply" && "$(id -u)" -ne 0 ]] && { echo "apply requires root. Re-run with sudo." >&2; exit 1; }
+
+BACKUP_DIR="${STATE_DIR}/backup"; LOG_FILE=/dev/null; CHANGES=/dev/null; ROLLBACK=/dev/null
+if [[ "$MODE" == "apply" && "$DETECT_ONLY" == "0" ]]; then
+    (umask 077; mkdir -p "$BACKUP_DIR") || { echo "ERR: cannot create state dir ${STATE_DIR}" >&2; exit 1; }
+    LOG_FILE="${STATE_DIR}/harden.log"; CHANGES="${STATE_DIR}/changes.log"; ROLLBACK="${STATE_DIR}/rollback.sh"
+    cat > "$ROLLBACK" <<EOF
+#!/usr/bin/env bash
+# Auto-generated rollback for run ${RUN_TS}
+[[ "\$(id -u)" -eq 0 ]] || { echo "run as root" >&2; exit 1; }
+finish() { # also runs if the apply was interrupted half-way
+    systemctl daemon-reload 2>/dev/null
+    sysctl --system >/dev/null 2>&1
+    command -v augenrules >/dev/null 2>&1 && augenrules --load >/dev/null 2>&1
+    if command -v sshd >/dev/null 2>&1; then
+        mkdir -p -m 755 /run/sshd
+        if sshd -t; then systemctl reload ssh 2>/dev/null; else echo "WARNING: sshd -t fails, ssh not reloaded"; fi
+    fi
+    echo
+    echo "Rollback of run ${RUN_TS} finished. REBOOT to complete it: live kernel values"
+    echo "and loaded modules keep their state until then. Installed packages stay,"
+    echo "except fail2ban if that run installed it. Older runs have their own rollback.sh."
+}
+trap finish EXIT
+EOF
 fi
-BACKUP_DIR="${STATE_DIR}/backup"; LOG_FILE="${STATE_DIR}/harden.log"
-CHANGES="${STATE_DIR}/changes.log"; ROLLBACK="${STATE_DIR}/rollback.sh"
-printf '#!/usr/bin/env bash\n# Auto-generated rollback for run %s\nset -u\n' "$RUN_TS" > "$ROLLBACK"
 
 banner
-[[ "${STATE_DIR_FALLBACK:-0}" == "1" ]] && log INFO "state dir: ${STATE_DIR} (no write access to /var/log)"
-[[ "$MODE" == "apply" && "$(id -u)" -ne 0 ]] && die "apply requires root. Re-run with sudo."
 [[ "$(id -u)" -ne 0 ]] && log WARN "not root — detection works but some probes are limited"
 
 detect
@@ -1469,7 +1656,10 @@ print_detect
 [[ "$DETECT_ONLY" == "1" ]] && { log INFO "detect-only: exiting."; exit 0; }
 
 [[ -z "$PROFILE" ]] && PROFILE="$ROLE"
+# ZS_* given in the environment win over the profile (sudo ZS_TUNE_X=1 ./script)
+declare -A ENV_ZS=(); for v in $(compgen -e); do [[ "$v" == ZS_* ]] && ENV_ZS[$v]="${!v}"; done
 load_profile
+for v in "${!ENV_ZS[@]}"; do printf -v "$v" '%s' "${ENV_ZS[$v]}"; log INFO "override: ${v}=${ENV_ZS[$v]}"; done
 log INFO "profile: ${C_YEL}${PROFILE}${C_RST}"
 echo
 
@@ -1494,7 +1684,7 @@ if [[ "$MODE" == "audit" ]]; then
         "$scol" "$score" "$C_RST" "$C_GRN" "$A_PASS" "$C_RED" "$A_FAIL" "$C_YEL" "$A_WARN" "$C_DIM" "$A_SKIP$C_RST"
     echo
 
-    mkdir -p "$REPORT_DIR" 2>/dev/null || REPORT_DIR="$STATE_DIR"
+    mkdir -p "$REPORT_DIR" 2>/dev/null || { log WARN "cannot create ${REPORT_DIR} — using current directory"; REPORT_DIR="."; }
     host="$(hostname 2>/dev/null || echo host)"
     base="${REPORT_DIR%/}/zavetsec-audit-${host}-${RUN_TS}"
     case "$FMT" in
@@ -1511,6 +1701,10 @@ fi
 
 if [[ "$MODE" == "apply" ]]; then
     log WARN "APPLY mode. Backups: ${BACKUP_DIR}"
+    if enabled FIREWALL && [[ "$FW" != "ufw-active" && ( -z "$ONLY" || ",$ONLY," == *,firewall,* ) && ",$SKIP," != *,firewall,* ]]; then
+        exp="$(exposed_ports | xargs)"
+        [[ -n "$exp" ]] && log WARN "firewall will cut off: ${exp} — add --allow-ports to keep them"
+    fi
     if [[ -t 0 ]]; then read -r -p "  Proceed? keep a second root session open [type YES]: " a; [[ "$a" == "YES" ]] || die "aborted."; fi
     echo
 fi
@@ -1525,10 +1719,10 @@ for m in "${MODULES[@]}"; do
     echo
 done
 CURMOD="core"
-chmod +x "$ROLLBACK" 2>/dev/null || true
+[[ "$MODE" == "apply" ]] && chmod 700 "$ROLLBACK"
 
 printf '%s\n' "${C_BLD}${C_GRN}  SUMMARY${C_RST}"
-n=0; [[ -f "$CHANGES" ]] && n="$(wc -l <"$CHANGES" | tr -d ' ')"
+n="$N_CHANGES"
 printf '  %s change action(s) recorded.\n' "$n"
 if [[ "$MODE" == "apply" ]]; then
     printf '  Backups:  %s\n  Rollback: %s\n  Log:      %s\n' "$BACKUP_DIR" "$ROLLBACK" "$LOG_FILE"

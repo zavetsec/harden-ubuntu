@@ -2,4 +2,4 @@
 2da45b5f92dfc22a58ebd9b923633a10733d34ab8f692483ffcb6de6e38d72b1  dns-query-log-deploy.sh
 e221025a08a744c46d8313b5ca86ec6d100aee9a3b32b940b99c4e87ab460d54  firefox-policy-deploy.sh
 6226abfc067b30f3dfe6efa8a208236c3566552c5da2be75722a6a2105686eca  zavetsec-harden-2604-desktop.sh
-2fd9452bac46dcda0a93328cfd749a4538d50d44e283590d509341ab6ff2b0d5  zavetsec-harden-ubuntu.sh
+c959293430be47ba4a6b7483304d0860c826b9380a6c924c7e91b55f0bef3ac0  zavetsec-harden-ubuntu.sh
