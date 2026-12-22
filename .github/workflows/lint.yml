@@ -17,6 +17,8 @@ jobs:
           git ls-files -z '*.sh' | xargs -0 -n1 bash -n
           git ls-files -z '*.sh' | xargs -0 shellcheck -S warning || true
           git ls-files -z '*.sh' | xargs -0 shellcheck -S error
+      - name: SHA256SUMS matches the scripts
+        run: sha256sum -c SHA256SUMS
       - name: Report stays self-contained
         shell: bash
         run: |

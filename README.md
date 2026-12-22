@@ -167,14 +167,14 @@ It's one file — that's the entire installation.
 
 ```bash
 # git
-git clone https://github.com/zavetsec/ZavetSec-Harden-Ubuntu
-cd ZavetSec-Harden-Ubuntu && chmod +x zavetsec-harden-ubuntu.sh
+git clone https://github.com/zavetsec/harden-ubuntu
+cd harden-ubuntu && chmod +x zavetsec-harden-ubuntu.sh
 
 # curl
-curl -fsSLO https://raw.githubusercontent.com/zavetsec/ZavetSec-Harden-Ubuntu/main/zavetsec-harden-ubuntu.sh
+curl -fsSLO https://raw.githubusercontent.com/zavetsec/harden-ubuntu/main/zavetsec-harden-ubuntu.sh
 
 # wget
-wget https://raw.githubusercontent.com/zavetsec/ZavetSec-Harden-Ubuntu/main/zavetsec-harden-ubuntu.sh
+wget https://raw.githubusercontent.com/zavetsec/harden-ubuntu/main/zavetsec-harden-ubuntu.sh
 
 chmod +x zavetsec-harden-ubuntu.sh
 ```
@@ -182,7 +182,8 @@ chmod +x zavetsec-harden-ubuntu.sh
 **Verify integrity before running** — this is a security tool that will run as root, and a file mangled in transit (encoding, line endings, truncation) can fail in non-obvious ways:
 
 ```bash
-sha256sum -c SHA256SUMS
+curl -fsSLO https://raw.githubusercontent.com/zavetsec/harden-ubuntu/main/SHA256SUMS   # skip if you cloned
+sha256sum -c SHA256SUMS --ignore-missing
 bash -n zavetsec-harden-ubuntu.sh && echo OK
 ```
 
