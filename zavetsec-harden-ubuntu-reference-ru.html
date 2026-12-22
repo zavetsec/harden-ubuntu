@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ZavetSec-Harden-Ubuntu v1.5 — полное описание</title>
+<title>ZavetSec-Harden-Ubuntu v1.6.1 — полное описание</title>
 <style>
 /* self-contained: никаких внешних запросов. Фирменные шрифты применяются,
    если установлены локально, иначе системные фолбэки. */
@@ -106,6 +106,7 @@ li{margin:5px 0}
 .mod .mh .mk{color:var(--dim);font-size:12px}
 .mod .mb{padding:14px 18px}
 footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-spacing:.06em}
+@media (max-width:760px){table,.flow{display:block;overflow-x:auto}td code{white-space:normal;overflow-wrap:anywhere}}
 </style>
 </head>
 <body>
@@ -114,8 +115,8 @@ footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-
 <!-- ============================== HEADER ============================== -->
 <div class="hdr">
   <div class="brand">ZAVETSEC // DEFENSIVE TOOLING</div>
-  <h1>ZavetSec-Harden-Ubuntu <span class="ver">v1.5-ubuntu</span></h1>
-  <p class="sub">Однофайловый инструмент харденинга и compliance-аудита для Ubuntu 20.04 / 22.04 / 24.04.
+  <h1>ZavetSec-Harden-Ubuntu <span class="ver">v1.6.1-ubuntu</span></h1>
+  <p class="sub">Однофайловый инструмент харденинга и compliance-аудита для Ubuntu 20.04 / 22.04 / 24.04 / 26.04 Server.
   Один Bash-скрипт, ноль зависимостей: детектирует хост, подбирает профиль под роль,
   проверяет соответствие базлайну или приводит систему к нему — с бэкапом каждого изменения
   и откатом одной командой.</p>
@@ -125,6 +126,11 @@ footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-
     <div class="it"><span class="dot b"></span>11 МОДУЛЕЙ · 90+ ПРОВЕРОК</div>
   </div>
 </div>
+
+<div class="alert"><h4>ПРИМЕНЯЛИ v1.5? ЗАПУСТИТЕ 1.6.1</h4>
+Версия 1.5 могла включить вход по паролю там, где он был отключён, и закрыть root-вход, не проверив, есть ли
+другой администратор. Повторный <code>--apply</code> версии 1.6.1 убирает принудительный
+<code>PasswordAuthentication yes</code>. Подробности — в разделе 13.</div>
 
 <!-- ============================== 01 ============================== -->
 <section>
@@ -141,7 +147,9 @@ footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-
 <li>cloud-образы содержат <code>50-cloud-init.conf</code>, который перебивает неаккуратно названные drop-in'ы —
 наш конфиг называется <code>00-…</code> и выигрывает при семантике «первое совпадение побеждает»;</li>
 <li>штатный ufw на noble при каждом старте активно сбрасывает <code>log_martians=0</code> —
-скрипт правит его собственный sysctl-файл по месту.</li>
+скрипт правит его собственный sysctl-файл по месту;</li>
+<li>на 26.04 вместо sudo стоит <code>sudo-rs</code>, который не знает <code>Defaults logfile</code> — пишется только <code>use_pty</code>;</li>
+<li>каталога <code>/run/sshd</code> на 24.04 нет до первого SSH-подключения, и без него <code>sshd -t</code> падает — скрипт создаёт его сам.</li>
 </ul>
 <p>Каждый релиз прогоняется на реальных виртуальных машинах через полный цикл
 <code>apply → reboot → audit → rollback → apply</code>. Именно так были найдены и исправлены баги,
@@ -179,12 +187,13 @@ footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-
                                        │
                                        ▼
                              rollback (одна команда, полный откат прогона)</div></div>
-<p>Детект определяет: дистрибутив и версию (20.04/22.04/24.04), init-систему, признак контейнера,
+<p>Детект определяет: дистрибутив и версию (20.04/22.04/24.04/26.04), init-систему, признак контейнера,
 firewall-бэкенд и его активность (SIGPIPE-безопасно), MAC (AppArmor), наличие GUI,
 живые SSH-порты (из конфига <em>и</em> из <code>ss</code>, с корректным разбором IPv6-адресов),
-socket-активацию <code>ssh.socket</code> на 24.04 и роль машины. Роль выводится автоматически:
-контейнер → <code>container-host</code>; есть GUI → <code>workstation</code>; работает
-dockerd/kubelet → сервер повышается до <code>container-host</code>; иначе → <code>server</code>.
+socket-активацию <code>ssh.socket</code> на 24.04+ (порт берётся и из самого юнита) и роль машины. Роль выводится автоматически:
+контейнер → <code>container-host</code>; установлен дисплей-менеджер или десктопная сессия → <code>workstation</code>; есть
+dockerd/kubelet/k3s → сервер повышается до <code>container-host</code>; иначе → <code>server</code>.
+Цель <code>graphical.target</code> признаком десктопа не считается: на Ubuntu Server она тоже стоит по умолчанию.
 Роль можно переопределить флагом <code>--role</code>, профиль — флагом <code>--profile</code>.</p>
 </section>
 
@@ -197,10 +206,10 @@ dockerd/kubelet → сервер повышается до <code>container-host<
 <table>
 <tr><th>Параметр</th><th class="c">defaults</th><th class="c">server</th><th class="c">workstation</th><th class="c">container-host</th></tr>
 <tr><td>Firewall default-deny</td><td class="c off">выкл</td><td class="c on">вкл</td><td class="c on">вкл</td><td class="c off">выкл (правила у runtime)</td></tr>
-<tr><td>IP forwarding</td><td class="c off">выкл</td><td class="c off">выкл</td><td class="c off">выкл</td><td class="c kept">вкл (обязателен)</td></tr>
+<tr><td>IP forwarding</td><td class="c off">выкл*</td><td class="c off">выкл*</td><td class="c off">выкл*</td><td class="c kept">вкл (обязателен)</td></tr>
 <tr><td>ptrace_scope</td><td class="c">1</td><td class="c">2</td><td class="c">1</td><td class="c">1</td></tr>
 <tr><td>Непривилегированный eBPF</td><td class="c off">выкл</td><td class="c off">выкл</td><td class="c kept">оставлен</td><td class="c kept">оставлен (CNI/Cilium)</td></tr>
-<tr><td>usb-storage</td><td class="c kept">оставлен</td><td class="c off">отключён</td><td class="c kept">оставлен</td><td class="c off">отключён</td></tr>
+<tr><td>usb-storage</td><td class="c kept">оставлен</td><td class="c off">отключён</td><td class="c kept">оставлен</td><td class="c kept">оставлен (модуль filesystem выкл)</td></tr>
 <tr><td>Модуль filesystem</td><td class="c on">вкл</td><td class="c on">вкл</td><td class="c on">вкл</td><td class="c off">выкл (overlayfs)</td></tr>
 <tr><td>apport</td><td class="c off">отключён</td><td class="c off">отключён</td><td class="c kept">оставлен</td><td class="c off">отключён</td></tr>
 <tr><td>cups / avahi</td><td class="c">—</td><td class="c off">отключены</td><td class="c kept">оставлены</td><td class="c off">отключены</td></tr>
@@ -208,6 +217,8 @@ dockerd/kubelet → сервер повышается до <code>container-host<
 <tr><td>MaxSessions</td><td class="c">4</td><td class="c">2</td><td class="c">4</td><td class="c">4</td></tr>
 <tr><td>Автообновления безопасности</td><td class="c on">вкл</td><td class="c on">вкл</td><td class="c on">вкл</td><td class="c on">вкл</td></tr>
 </table>
+<p>* Если форвардинг уже включён и работает (VPN, виртуалки, контейнеры), скрипт предупредит и оставит его.
+Выключить принудительно: <code>ZS_TUNE_FORCE_NO_FORWARDING=1</code>.</p>
 <div class="note"><h4>ПОЧЕМУ ТАК</h4>
 Docker публикует порты собственными nftables-правилами <strong>в обход ufw</strong> — поэтому на
 container-host модуль firewall намеренно выключен, а скрипт предупреждает об этом.
@@ -228,7 +239,7 @@ container-host модуль firewall намеренно выключен, а с�
 Каждый ключ:</p>
 <table>
 <tr><th>Ключ</th><th class="c">Значение</th><th>Что даёт</th></tr>
-<tr><td><code>kernel.kptr_restrict</code></td><td class="c">2</td><td>адреса ядра в /proc скрыты даже от root-процессов без CAP_SYSLOG — усложняет разработку эксплойтов, которым нужны смещения</td></tr>
+<tr><td><code>kernel.kptr_restrict</code></td><td class="c">2</td><td>адреса ядра в /proc скрыты от всех процессов, даже привилегированных — усложняет разработку эксплойтов, которым нужны смещения</td></tr>
 <tr><td><code>kernel.dmesg_restrict</code></td><td class="c">1</td><td>буфер ядра (dmesg) только привилегированным — в нём утекают адреса и детали железа</td></tr>
 <tr><td><code>kernel.printk</code></td><td class="c">3 3 3 3</td><td>консоль не заливается сообщениями ядра — меньше утечек на физическом терминале</td></tr>
 <tr><td><code>kernel.kexec_load_disabled</code></td><td class="c">1</td><td>запрет kexec — нельзя подменить работающее ядро на своё без перезагрузки (необратимо до ребута)</td></tr>
@@ -253,7 +264,7 @@ container-host модуль firewall намеренно выключен, а с�
 <table>
 <tr><th>Ключ (all + default)</th><th class="c">Значение</th><th>Что даёт</th></tr>
 <tr><td><code>net.ipv4.conf.*.rp_filter</code></td><td class="c">1</td><td>reverse-path filter: пакет с адресом источника, недостижимым через входной интерфейс, отбрасывается — базовый антиспуфинг</td></tr>
-<tr><td><code>net.ipv4.conf.*.accept_redirects</code><br><code>net.ipv6.conf.*.accept_redirects</code></td><td class="c">0</td><td>ICMP-редиректы игнорируются — сосед по сети не может перенаправить ваш трафик через себя (MITM)</td></tr>
+<tr><td><code>net.ipv4.conf.*.accept_redirects</code><br><code>net.ipv6.conf.*.accept_redirects</code></td><td class="c">0</td><td>ICMP-редиректы игнорируются — сосед по сети не может перенаправить ваш трафик через себя (MITM). Применяется и к уже поднятым интерфейсам, без перезагрузки</td></tr>
 <tr><td><code>net.ipv4.conf.*.secure_redirects</code></td><td class="c">0</td><td>то же даже от «доверенных» шлюзов — шлюз тоже может быть скомпрометирован</td></tr>
 <tr><td><code>net.ipv4.conf.*.send_redirects</code></td><td class="c">0</td><td>хост сам не рассылает редиректы — не участвует в перенаправлении чужого трафика</td></tr>
 <tr><td><code>net.ipv4.conf.*.accept_source_route</code><br><code>net.ipv6.conf.*.accept_source_route</code></td><td class="c">0</td><td>source routing запрещён — отправитель не может продиктовать маршрут пакета через вашу сеть</td></tr>
@@ -262,8 +273,8 @@ container-host модуль firewall намеренно выключен, а с�
 <tr><td><code>net.ipv4.icmp_ignore_bogus_error_responses</code></td><td class="c">1</td><td>мусорные ICMP-ошибки не засоряют лог</td></tr>
 <tr><td><code>net.ipv4.tcp_syncookies</code></td><td class="c">1</td><td>SYN cookies — сервер остаётся доступным под SYN-flood</td></tr>
 <tr><td><code>net.ipv4.tcp_rfc1337</code></td><td class="c">1</td><td>защита от TIME-WAIT assassination — RST не убивает сокеты в TIME-WAIT</td></tr>
-<tr><td><code>net.ipv6.conf.*.accept_ra</code></td><td class="c">0</td><td>на серверных профилях Router Advertisement игнорируются — rogue-RA не навяжет маршрут/адрес (workstation с SLAAC не трогается)</td></tr>
-<tr><td><code>net.ipv4.ip_forward</code><br><code>net.ipv6.conf.*.forwarding</code></td><td class="c">0 / 1</td><td>форвардинг выключен — хост не работает роутером; <strong>на container-host принудительно 1</strong>, иначе контейнеры теряют сеть</td></tr>
+<tr><td><code>net.ipv6.conf.*.accept_ra</code></td><td class="c">0</td><td>на серверных профилях Router Advertisement игнорируются — rogue-RA не навяжет маршрут/адрес (workstation с SLAAC не трогается). Если IPv6-маршрут по умолчанию получен через RA, ключ пропускается с предупреждением</td></tr>
+<tr><td><code>net.ipv4.ip_forward</code><br><code>net.ipv6.conf.*.forwarding</code></td><td class="c">0 / 1</td><td>форвардинг выключен — хост не работает роутером; <strong>на container-host принудительно 1</strong>, иначе контейнеры теряют сеть. На остальных профилях включённый форвардинг не выключается</td></tr>
 <tr><td><code>net.ipv6.conf.*.disable_ipv6</code></td><td class="c"><span class="tag t-opt">OPT-IN</span></td><td>полное отключение IPv6 — только по явному <code>ZS_TUNE_DISABLE_IPV6=1</code>: на машинах с рабочим v6 это обрыв связности</td></tr>
 </table>
 </div></div>
@@ -275,10 +286,10 @@ container-host модуль firewall намеренно выключен, а с�
 <p>Каждая директива drop-in'а:</p>
 <table>
 <tr><th>Директива</th><th class="c">Значение</th><th>Зачем</th></tr>
-<tr><td><code>PermitRootLogin</code></td><td class="c">no / prohibit-password</td><td>root по паролю — главная мишень брутфорса; на именованных профилях root-вход закрыт полностью</td></tr>
-<tr><td><code>PasswordAuthentication</code></td><td class="c">yes → no <span class="tag t-opt">OPT-IN</span></td><td>отключается только по <code>SSH_DISABLE_PASSWORD=1</code> и <strong>только если найдены authorized_keys</strong> — иначе это самолокаут</td></tr>
+<tr><td><code>PermitRootLogin</code></td><td class="c">no / prohibit-password</td><td>root по паролю — главная мишень брутфорса; на именованных профилях root-вход закрыт полностью, но <strong>только если войти может другой пользователь с sudo</strong>; иначе вход root по ключу остаётся, а скрипт предупреждает</td></tr>
+<tr><td><code>PasswordAuthentication</code></td><td class="c">не меняется / no <span class="tag t-opt">OPT-IN</span></td><td>по умолчанию остаётся как настроено у вас: скрипт <strong>никогда не включает</strong> пароли. Отключает только по <code>ZS_TUNE_SSH_DISABLE_PASSWORD=1</code> и только если есть ключ у пользователя с sudo или у root</td></tr>
 <tr><td><code>PermitEmptyPasswords</code></td><td class="c">no</td><td>аккаунты с пустым паролем не могут войти по SSH</td></tr>
-<tr><td><code>KbdInteractiveAuthentication</code></td><td class="c">no</td><td>закрывает обходной канал парольного входа; на focal пишется старым именем <code>ChallengeResponseAuthentication</code></td></tr>
+<tr><td><code>KbdInteractiveAuthentication</code></td><td class="c">no</td><td>закрывает обходной канал парольного входа; на focal пишется старым именем <code>ChallengeResponseAuthentication</code>. Если метод указан в <code>AuthenticationMethods</code> (2FA), остаётся включённым</td></tr>
 <tr><td><code>MaxAuthTries</code></td><td class="c">3</td><td>три попытки на соединение — брутфорс дороже, легитимный пользователь не страдает</td></tr>
 <tr><td><code>MaxSessions</code></td><td class="c">2 / 4</td><td>лимит мультиплексированных сессий; 4 вне серверов — чтобы не ломать ControlMaster и VS Code Remote</td></tr>
 <tr><td><code>LoginGraceTime</code></td><td class="c">30</td><td>полминуты на аутентификацию — зависшие полусоединения не копятся</td></tr>
@@ -293,15 +304,15 @@ container-host модуль firewall намеренно выключен, а с�
 <tr><td><code>Compression</code></td><td class="c">no</td><td>сжатие до аутентификации исторически давало уязвимости; на современных каналах и не нужно</td></tr>
 <tr><td><code>LogLevel</code></td><td class="c">VERBOSE</td><td>в лог попадают отпечатки ключей — можно узнать, <em>чьим</em> ключом вошли</td></tr>
 <tr><td><code>Banner</code></td><td class="c">/etc/issue.net</td><td>юридическое предупреждение до входа</td></tr>
-<tr><td><code>KexAlgorithms</code></td><td class="c">список</td><td>sntrup761x25519 (постквантовый гибрид), curve25519, DH group16/18 — <strong>отфильтровано через <code>ssh -Q</code></strong> под фактический sshd</td></tr>
+<tr><td><code>KexAlgorithms</code></td><td class="c">список</td><td>mlkem768x25519 и sntrup761x25519 (постквантовые гибриды), curve25519, DH group16/18 — <strong>отфильтровано через <code>ssh -Q</code></strong> под фактический sshd</td></tr>
 <tr><td><code>Ciphers</code></td><td class="c">список</td><td>chacha20-poly1305, AES-GCM, AES-CTR — только AEAD и CTR, никаких CBC</td></tr>
 <tr><td><code>MACs</code></td><td class="c">список</td><td>только ETM-варианты (encrypt-then-MAC): hmac-sha2-512/256-etm, umac-128-etm</td></tr>
 </table>
 <div class="ok"><h4>ГАРАНТИИ</h4>
 Перед перезагрузкой конфига выполняется <code>sshd -t</code>; при провале <strong>восстанавливается
-прежний drop-in из бэкапа</strong>, а не просто удаляется наш. Парольная аутентификация
-отключается <em>только</em> если у root или пользователей найдены authorized_keys, и только по opt-in
-<code>ZS_TUNE_SSH_DISABLE_PASSWORD=1</code>.</div>
+прежний drop-in из бэкапа</strong>, а не просто удаляется наш. Парольный вход
+скрипт не включает никогда, а отключает только по opt-in и при наличии ключа. Root-вход не закрывается, если
+кроме root войти некому. Открытые сессии при применении не обрываются.</div>
 </div></div>
 
 <div class="mod"><div class="mh"><span class="num">4</span><span class="mn">AUTH</span><span class="mk">пароли и блокировки</span></div><div class="mb">
@@ -312,7 +323,7 @@ container-host модуль firewall намеренно выключен, а с�
 <tr><td><code>login.defs · PASS_WARN_AGE</code></td><td class="c">14</td><td>предупреждение за две недели до истечения</td></tr>
 <tr><td><code>login.defs · UMASK</code></td><td class="c">027 / 022</td><td>новые файлы недоступны «остальным»; на workstation мягче — совместный доступ к файлам ожидаем</td></tr>
 <tr><td><code>login.defs · ENCRYPT_METHOD</code></td><td class="c">YESCRYPT / SHA512</td><td>алгоритм хэша паролей с учётом версии: yescrypt (memory-hard, GPU-стойкий) на 22.04+, SHA512 на focal, где yescrypt отсутствует</td></tr>
-<tr><td><code>login.defs · YESCRYPT_COST_FACTOR</code></td><td class="c">8</td><td>стоимость yescrypt (дефолт 5): подбор на GPU дороже на порядки, логин медленнее на доли секунды</td></tr>
+<tr><td><code>login.defs · YESCRYPT_COST_FACTOR</code></td><td class="c">8</td><td>стоимость yescrypt (дефолт 5): подбор примерно в 8 раз дороже. <strong>Действует на 26.04</strong>; на 24.04 PAM эту настройку не читает, и новые пароли получают стандартную стоимость</td></tr>
 <tr><td><code>login.defs · SHA_CRYPT_MIN/MAX_ROUNDS</code></td><td class="c">10000</td><td>на focal — число раундов SHA512 вместо дефолтных 5000</td></tr>
 <tr><td><code>login.defs · FAILLOG_ENAB</code></td><td class="c">yes</td><td>учёт неудачных попыток входа</td></tr>
 <tr><td><code>pwquality.conf · minlen</code></td><td class="c">14</td><td>минимальная длина — длина бьёт сложность: 14 символов практически неперебираемы офлайн</td></tr>
@@ -340,8 +351,14 @@ ufw сохраняет сам.</p>
 <li>активные строки <code>log_martians=0</code>, которые noble шипит в <code>/etc/ufw/sysctl.conf</code>,
 исправляются <strong>по месту</strong> (append в конец не помогает — ufw применяет этот файл при каждом старте);</li>
 <li>после <code>ufw enable</code> повторно выполняется <code>sysctl --system</code>, чтобы значения из
-<code>/etc/sysctl.d</code> победили сразу, а не после ребута.</li>
+<code>/etc/sysctl.d</code> победили сразу, а не после ребута;</li>
+<li><strong>перед включением перечисляются службы, которые станут недоступны снаружи.</strong> Оставить нужные:
+<code>--allow-ports 80,443</code> (понимает и <code>51820/udp</code>);</li>
+<li>если хостом уже управляет <code>firewalld</code> или <code>nftables</code>, ufw поверх них не включается;</li>
+<li>откат возвращает и политики по умолчанию, и правила ufw, даже если до запуска он был выключен.</li>
 </ul>
+<div class="alert"><h4>ВЕБ-СЕРВЕР <span class="tag t-high">ВАЖНО</span></h4>
+Без <code>--allow-ports</code> снаружи останется только SSH: сайт на 80/443 станет недоступен.</div>
 <div class="alert"><h4>DOCKER <span class="tag t-high">ВАЖНО</span></h4>
 Docker публикует порты собственными nftables-цепочками в обход ufw — на container-host модуль
 выключен профилем, фильтруйте на уровне оркестратора или cloud security groups.</div>
@@ -349,7 +366,8 @@ Docker публикует порты собственными nftables-цепо�
 
 <div class="mod"><div class="mh"><span class="num">6</span><span class="mn">AUDITD</span><span class="mk">журнал безопасности ядра</span></div><div class="mb">
 <p>Ставит auditd и пишет CIS/STIG-ориентированный набор правил для <strong>обеих архитектур</strong>
-(<code>arch=b64</code> и <code>arch=b32</code>), загружает через <code>augenrules --load</code> с проверкой результата. Группы правил по ключам:</p>
+(<code>arch=b64</code> и <code>arch=b32</code>), загружает через <code>augenrules --load</code> с проверкой, что загрузились все правила. На arm64 из набора убираются
+сисколлы, которых там нет. Группы правил по ключам:</p>
 <table>
 <tr><th>Ключ (-k)</th><th>Что отслеживается</th><th>Зачем</th></tr>
 <tr><td><code>auditconfig</code></td><td>записи в /etc/audit/, libaudit.conf</td><td>попытка ослепить аудит — сама по себе индикатор атаки</td></tr>
@@ -362,11 +380,12 @@ Docker публикует порты собственными nftables-цепо�
 <tr><td><code>perm_mod</code></td><td>chmod/chown/setxattr-семейства (auid≥1000)</td><td>смена прав реальными пользователями — эскалация и закрепление</td></tr>
 <tr><td><code>access</code></td><td>open/creat/truncate с EACCES/EPERM (auid≥1000)</td><td>неудачные попытки доступа — разведка и перебор путей</td></tr>
 <tr><td><code>mounts</code></td><td>mount (auid≥1000)</td><td>монтирование пользователем — вынос данных, обход noexec</td></tr>
-<tr><td><code>delete</code></td><td>unlink/rename (auid≥1000)</td><td>удаления и переименования — уничтожение улик</td></tr>
+<tr><td><code>delete</code></td><td>unlink/rename, включая renameat2, который использует <code>mv</code> (auid≥1000)</td><td>удаления и переименования — уничтожение улик</td></tr>
 <tr><td><code>modules</code></td><td>insmod/rmmod/modprobe + init_module-сисколлы</td><td>загрузка модулей ядра — руткиты</td></tr>
-<tr><td><code>privileged</code></td><td>исполнение suid/sgid-бинарей системы</td><td>каждое использование привилегированной программы попадает в журнал</td></tr>
+<tr><td><code>privileged</code></td><td>запуск sudo, su, passwd (auid≥1000)</td><td>повышение привилегий и смена паролей попадают в журнал</td></tr>
 </table>
-<p>Настраивается и сам демон: ротация журналов, поведение при заполнении диска.
+<p>Сам демон не перенастраивается: действуют штатные лимиты Ubuntu (5 файлов по 8 МБ с ротацией).
+Нужна более долгая история — увеличьте их в <code>/etc/audit/auditd.conf</code>.
 <span class="tag t-opt">OPT-IN</span> Иммутабельный режим <code>-e 2</code> (правила нельзя менять
 до ребута — даже root'у) — по флагу <code>ZS_TUNE_AUDIT_IMMUTABLE=1</code>.</p>
 </div></div>
@@ -375,8 +394,8 @@ Docker публикует порты собственными nftables-цепо�
 <table>
 <tr><th>Объект</th><th class="c">Действие</th><th>Зачем</th></tr>
 <tr><td><code>/dev/shm</code></td><td class="c">nodev,nosuid,noexec</td><td>общая память — любимое место для fileless-нагрузок; опции пишутся в fstab и применяются remount'ом сразу</td></tr>
-<tr><td><code>/tmp</code>, <code>/var/tmp</code></td><td class="c">рекомендация</td><td>fstab не переписывается автоматически (см. «чего не делает»); noexec на /tmp — <span class="tag t-opt">OPT-IN</span>, потому что ломает инсталляторы и часть сборок</td></tr>
-<tr><td><code>cramfs freevxfs jffs2 hfs hfsplus udf</code></td><td class="c">блэклист</td><td>редкие ФС = редко аудируемый код ядра с историей уязвимостей; блокируются через <code>install … /bin/true</code> + выгрузка. <strong>squashfs сохраняется</strong> — он нужен snap</td></tr>
+<tr><td><code>/tmp</code>, <code>/var/tmp</code></td><td class="c">рекомендация</td><td>если нужных опций нет, скрипт подскажет; fstab не переписывается автоматически (см. «чего не делает»); noexec на /tmp — <span class="tag t-opt">OPT-IN</span>, потому что ломает инсталляторы и часть сборок</td></tr>
+<tr><td><code>cramfs freevxfs jffs2 hfs hfsplus udf</code></td><td class="c">блэклист</td><td>редкие ФС = редко аудируемый код ядра с историей уязвимостей; блокируются через <code>install … /bin/true</code>; уже загруженный модуль уйдёт после перезагрузки. <strong>squashfs сохраняется</strong> — он нужен snap</td></tr>
 <tr><td><code>usb-storage</code></td><td class="c"><span class="tag t-opt">OPT-IN</span> (server: вкл)</td><td>USB-накопители — канал выноса данных и заноса нагрузок; на сервере физический USB легитимно нужен редко</td></tr>
 </table>
 </div></div>
@@ -389,7 +408,8 @@ Docker публикует порты собственными nftables-цепо�
 <tr><td>Легаси-сокеты (mask)</td><td>telnet/rsh/rlogin/rexec .socket</td><td>маскирование гарантирует, что сокет не оживёт даже при переустановке пакета</td></tr>
 <tr><td>Протоколы ядра (блэклист)</td><td>dccp, sctp, rds, tipc</td><td>неиспользуемые сетевые протоколы = неиспользуемый код ядра с CVE-историей (RDS — печально знаменит)</td></tr>
 </table>
-<p>Каждое отключение попадает в rollback с командой обратного включения.</p>
+<p>Вместе со службой останавливаются её <code>.socket</code> и <code>.path</code>, иначе она поднялась бы при первом обращении.
+Каждое отключение попадает в rollback. Удалённые легаси-пакеты откат обратно не ставит.</p>
 </div></div>
 
 <div class="mod"><div class="mh"><span class="num">9</span><span class="mn">EXTRAS</span><span class="mk">патчи, брутфорс, учёт</span></div><div class="mb">
@@ -420,11 +440,11 @@ Docker публикует порты собственными nftables-цепо�
 <tr><td>systemd coredump.conf</td><td class="c">Storage=none, ProcessSizeMax=0</td><td>systemd-coredump обходит ulimit — закрывается отдельно</td></tr>
 <tr><td>apport</td><td class="c">off (server)</td><td>crash-репортер собирает дампы и метаданные; на серверах не нужен, на workstation сознательно оставлен</td></tr>
 <tr><td>Баннеры issue / issue.net</td><td class="c">предупреждение</td><td>юридическая фиксация «доступ только авторизованным» до входа</td></tr>
-<tr><td>cron.allow / at.allow</td><td class="c">600, только root <span class="tag t-med">MED</span></td><td>планировщики — классика закрепления; allow-list вместо deny-list. Скрипт явно предупреждает: обычные пользователи теряют cron, пока их не впишут</td></tr>
+<tr><td>cron.allow / at.allow</td><td class="c">640, root:crontab / root:daemon <span class="tag t-med">MED</span></td><td>планировщики — классика закрепления; allow-list вместо deny-list. Пользователи, у которых уже есть crontab, вносятся в список автоматически; остальным доступ выдаёт администратор</td></tr>
 <tr><td>Каталоги cron.*</td><td class="c">go-rwx</td><td>содержимое заданий не читается непривилегированными — меньше разведданных</td></tr>
 <tr><td><code>ctrl-alt-del.target</code></td><td class="c">masked</td><td>случайный/злонамеренный ребут с консоли невозможен</td></tr>
 <tr><td>sudo: <code>Defaults use_pty</code></td><td class="c">on</td><td>sudo всегда в собственном PTY — защита от захвата управляющего терминала фоновым процессом</td></tr>
-<tr><td>sudo: <code>Defaults logfile</code></td><td class="c">/var/log/sudo.log</td><td>след sudo-команд, независимый от syslog. Файл проверяется <code>visudo -c</code> и <strong>мгновенно удаляется при отказе валидатора</strong> — сломать sudo этим модулем невозможно</td></tr>
+<tr><td>sudo: <code>Defaults logfile</code></td><td class="c">/var/log/sudo.log</td><td>след sudo-команд, независимый от syslog. На 26.04 <code>sudo-rs</code> эту опцию не поддерживает: там команды видны через <code>journalctl -t sudo</code>. Файл проверяется <code>visudo -c</code> и <strong>мгновенно удаляется при отказе валидатора</strong> — сломать sudo этим модулем невозможно</td></tr>
 <tr><td><code>/etc/shadow</code></td><td class="c">640 root:shadow</td><td>хэши паролей — только root и группе shadow</td></tr>
 <tr><td><code>/etc/passwd</code>, <code>/etc/group</code></td><td class="c">644</td><td>канонические права — не жёстче (их читают легитимные программы), не мягче</td></tr>
 <tr><td><code>/etc/sudoers.d</code></td><td class="c">750</td><td>правила sudo не читаются непривилегированными</td></tr>
@@ -451,6 +471,7 @@ Docker публикует порты собственными nftables-цепо�
 <code>YES</code>; в CI/автоматизации подтверждение пропускается.</li>
 <li><strong>Не-Ubuntu отклоняется</strong> без флага <code>--force</code>; деривативы (Mint, Pop!_OS)
 допускаются с предупреждением.</li>
+<li><strong>Опечатка в <code>--only</code>/<code>--skip</code></strong> — ошибка с кодом 2, а не молчаливое «ничего не сделано».</li>
 </ul>
 </div>
 <div class="alert"><h4>ПЕРВЫЙ УДАЛЁННЫЙ APPLY</h4>
@@ -499,18 +520,22 @@ PASS/FAIL/WARN/SKIP, красная панель провалов «ожидал
 с бэкапами, журналом, списком изменений и скриптом отката:</p>
 <pre><span class="k">sudo</span> bash /var/log/zavetsec-harden/&lt;метка&gt;/rollback.sh</pre>
 <p>Он восстанавливает файлы из бэкапа, включает обратно отключённые/замаскированные сервисы,
-откатывает изменения ufw/sysctl/PAM этого прогона, затем выполняет <code>sysctl --system</code>
-и печатает честное резюме. Границы отката — скрипт сам о них сообщает:</p>
+откатывает изменения ufw/sysctl/PAM и права на файлы, затем выполняет <code>sysctl --system</code>,
+перезагружает audit-правила и конфиг SSH (после <code>sshd -t</code>) и печатает, что останется до ребута.
+Работает и после прерванного apply. Границы отката — скрипт сам о них сообщает:</p>
 <ul>
 <li><strong>Rollback — per-run.</strong> Каждый rollback.sh откатывает ровно изменения <em>своего</em>
 apply. Применяли несколько раз — запускайте содержательные rollback'и от нового к старому.</li>
-<li><strong>Runtime живёт до ребута.</strong> Удаление sysctl-файла не сбрасывает значения в ядре,
-загруженные audit-правила остаются загруженными — для полного отката нужен reboot.</li>
+<li><strong>Runtime живёт до ребута.</strong> Удаление sysctl-файла не сбрасывает значения в ядре —
+для полного отката нужен reboot.</li>
 <li><strong>Пакеты остаются намеренно.</strong> auditd, unattended-upgrades, sysstat не удаляются
 (удалять средства безопасности за спиной — хуже); исключение — fail2ban, который убирается,
 если его ставил именно откатываемый прогон.</li>
 <li><strong>Прежний ufw восстанавливается, а не выключается.</strong> Если firewall был активен до
 запуска, откат вернёт ваши прежние правила.</li>
+<li><strong>Что остаётся после отката и ребута</strong> по сверке <code>/etc</code> на 20.04–26.04: пустой каталог
+<code>/etc/fail2ban</code> и служебная копия <code>audit.rules.prev</code>.</li>
+<li><strong>rollback.sh от версии 1.5</strong> содержит старые ошибки (неполный возврат файлов и прав); обновление скрипта его не чинит.</li>
 </ul>
 </section>
 
@@ -518,20 +543,22 @@ apply. Применяли несколько раз — запускайте с�
 <section>
 <h2><span class="num">09</span> КЛЮЧЕВЫЕ ТЮНЫ</h2>
 <p>Все параметры — переменные в функции <code>load_profile</code>; их можно менять в профиле
-или передавать окружением. Основные:</p>
+или передавать окружением — оно важнее профиля: <code>sudo ZS_TUNE_SSH_DISABLE_PASSWORD=1 ./zavetsec-harden-ubuntu.sh --apply</code>. Основные:</p>
 <table>
 <tr><th>Переменная</th><th>По умолчанию</th><th>Что делает</th></tr>
 <tr><td><code>ZS_ENABLE_&lt;МОДУЛЬ&gt;</code></td><td>по профилю</td><td>вкл/выкл любого из 11 модулей</td></tr>
 <tr><td><code>ZS_TUNE_PASS_MAX_DAYS</code></td><td>365</td><td>максимальный срок жизни пароля</td></tr>
 <tr><td><code>ZS_TUNE_UMASK</code></td><td>027</td><td>umask по умолчанию (022 на workstation)</td></tr>
-<tr><td><code>ZS_TUNE_YESCRYPT_COST</code> / <code>SHA_ROUNDS</code></td><td>8 / 10000</td><td>стоимость хэширования паролей</td></tr>
+<tr><td><code>ZS_TUNE_YESCRYPT_COST</code> / <code>SHA_ROUNDS</code></td><td>8 / 10000</td><td>стоимость хэширования паролей (yescrypt — см. оговорку в модуле auth)</td></tr>
 <tr><td><code>ZS_TUNE_PWQ_MINLEN</code> / <code>MINCLASS</code></td><td>14 / 4</td><td>требования к сложности пароля</td></tr>
 <tr><td><code>ZS_TUNE_ENABLE_FAILLOCK_PAM</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>вплетение faillock в PAM-стек</td></tr>
 <tr><td><code>ZS_TUNE_SSH_PERMIT_ROOT</code></td><td>по профилю</td><td>PermitRootLogin</td></tr>
 <tr><td><code>ZS_TUNE_SSH_DISABLE_PASSWORD</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>отключить парольный SSH (только при наличии ключей)</td></tr>
+<tr><td><code>ZS_TUNE_ALLOW_PORTS</code></td><td>пусто</td><td>то же, что <code>--allow-ports</code></td></tr>
+<tr><td><code>ZS_TUNE_FORCE_NO_FORWARDING</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>выключить IP forwarding, даже если он используется</td></tr>
 <tr><td><code>ZS_TUNE_AUTO_UPGRADES</code></td><td>1</td><td>автообновления безопасности</td></tr>
 <tr><td><code>ZS_TUNE_F2B_BANTIME / FINDTIME / MAXRETRY</code></td><td>1h / 10m / 5</td><td>политика fail2ban</td></tr>
-<tr><td><code>ZS_TUNE_SUDO_HARDEN</code></td><td>1</td><td>use_pty + logfile для sudo</td></tr>
+<tr><td><code>ZS_TUNE_SUDO_HARDEN</code></td><td>1</td><td>use_pty + logfile для sudo (на sudo-rs только use_pty)</td></tr>
 <tr><td><code>ZS_TUNE_TMP_NOEXEC</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>noexec на /tmp</td></tr>
 <tr><td><code>ZS_TUNE_DISABLE_IPV6</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>полное отключение IPv6</td></tr>
 <tr><td><code>ZS_TUNE_DISABLE_USB_STORAGE</code></td><td>0 (1 на server)</td><td>блэклист usb-storage</td></tr>
@@ -574,6 +601,9 @@ sudo ./zavetsec-harden-ubuntu.sh
 <span class="cm"># Применить базлайн (профиль подбирается по роли автоматически)</span>
 sudo ./zavetsec-harden-ubuntu.sh <span class="p">--apply</span>
 
+<span class="cm"># Веб-сервер: оставить доступными 80 и 443</span>
+sudo ./zavetsec-harden-ubuntu.sh <span class="p">--apply --allow-ports</span> <span class="s">80,443</span>
+
 <span class="cm"># Конкретный профиль / роль</span>
 sudo ./zavetsec-harden-ubuntu.sh <span class="p">--apply --profile</span> <span class="s">server</span>
 sudo ./zavetsec-harden-ubuntu.sh <span class="p">--apply --role</span> <span class="s">container-host</span>
@@ -589,7 +619,52 @@ sudo ./zavetsec-harden-ubuntu.sh <span class="p">--audit --report-dir</span> <sp
 sudo bash /var/log/zavetsec-harden/&lt;метка&gt;/rollback.sh</pre>
 </section>
 
-<footer>ZAVETSEC · PRACTICAL SECURITY ENGINEERING · v1.5-ubuntu · self-contained, no external requests</footer>
+<!-- ============================== 12 ============================== -->
+<section>
+<h2><span class="num">12</span> РАБОЧИЙ СТОЛ 26.04 — ОТДЕЛЬНЫЙ СКРИПТ</h2>
+<p>Для десктопа на 26.04 используйте <code>zavetsec-harden-2604-desktop.sh</code> (v2.1). Он мягче основного и
+рассчитан на то, чтобы ничего не сломать в повседневной работе.</p>
+<table>
+<tr><th>Что</th><th>Основной скрипт</th><th>Desktop 26.04</th></tr>
+<tr><td>Firewall</td><td>включается на server и workstation</td><td>только с <code>--enable-firewall</code></td></tr>
+<tr><td>PermitRootLogin</td><td>no (с проверкой, что есть другой админ)</td><td>prohibit-password</td></tr>
+<tr><td>SSH-туннели</td><td>закрыты</td><td>разрешены</td></tr>
+<tr><td>rp_filter</td><td>1 (строгий)</td><td>2 (мягкий: не рвёт split-tunnel VPN)</td></tr>
+<tr><td>noexec на /dev/shm</td><td>да</td><td>нет: ломает Chrome, Electron, часть JVM</td></tr>
+<tr><td>udf, hfs, hfsplus</td><td>заблокированы</td><td>доступны: DVD, ISO, диски macOS</td></tr>
+<tr><td>IP forwarding, печать, Bluetooth, USB</td><td>по профилю</td><td>не трогаются</td></tr>
+<tr><td>Журналы</td><td>штатные лимиты auditd</td><td>постоянный journald (2 ГБ, 90 дней), auditd 10 × 64 МБ с ротацией</td></tr>
+<tr><td>cron.allow, faillock в PAM</td><td>да / opt-in</td><td>не применяются</td></tr>
+</table>
+<pre><span class="cm"># Предпросмотр</span>
+sudo ./zavetsec-harden-2604-desktop.sh
+<span class="cm"># Только отчёт</span>
+sudo ./zavetsec-harden-2604-desktop.sh <span class="p">--audit</span>
+<span class="cm"># Применить</span>
+sudo ./zavetsec-harden-2604-desktop.sh <span class="p">--apply</span>
+<span class="cm"># Применить и включить ufw</span>
+sudo ./zavetsec-harden-2604-desktop.sh <span class="p">--apply --enable-firewall --allow-ports 80,443</span></pre>
+</section>
+
+<!-- ============================== 13 ============================== -->
+<section>
+<h2><span class="num">13</span> ЧТО ИЗМЕНИЛОСЬ ПОСЛЕ v1.5</h2>
+<p>Ошибки найдены полным циклом apply → reboot → rollback на виртуальных машинах 20.04, 22.04, 24.04 и 26.04.</p>
+<table>
+<tr><th>Версия</th><th>Было</th><th>Стало</th></tr>
+<tr><td>1.6</td><td>SSH: принудительно писался <code>PasswordAuthentication yes</code></td><td>настройка паролей не трогается</td></tr>
+<tr><td>1.6</td><td>root-вход закрывался, даже если войти больше некому</td><td>сначала проверяется другой администратор</td></tr>
+<tr><td>1.6</td><td>24.04: до первого подключения настройка SSH откатывалась, а аудит показывал 100%</td><td>SSH применяется, непроверяемое считается FAIL</td></tr>
+<tr><td>1.6</td><td>сервер и Docker-хост определялись как workstation, контейнеры теряли сеть</td><td>роль определяется по установленному десктопу, рабочий форвардинг сохраняется</td></tr>
+<tr><td>1.6</td><td>firewall молча закрывал сайт</td><td>список отключаемых служб и <code>--allow-ports</code></td></tr>
+<tr><td>1.6</td><td>откат возвращал не всё</td><td><code>/etc</code> возвращается к исходному состоянию</td></tr>
+<tr><td>1.6</td><td><code>ZS_TUNE_*</code> из окружения игнорировались</td><td>окружение важнее профиля</td></tr>
+<tr><td>1.6</td><td><code>ClientAliveCountMax 0</code> на server отключал закрытие мёртвых сессий</td><td>2</td></tr>
+<tr><td>1.6.1</td><td>26.04: sudo-rs отвергал файл с усилением sudo</td><td>пишется совместимый вариант</td></tr>
+</table>
+</section>
+
+<footer>ZAVETSEC · PRACTICAL SECURITY ENGINEERING · v1.6.1-ubuntu · self-contained, no external requests</footer>
 </div>
 </body>
 </html>

@@ -10,6 +10,10 @@
 ![version](https://img.shields.io/badge/version-1.6.1-informational)
 [![lint](https://github.com/zavetsec/harden-ubuntu/actions/workflows/lint.yml/badge.svg)](https://github.com/zavetsec/harden-ubuntu/actions/workflows/lint.yml)
 
+> **Ran v1.5 before?** Run 1.6.1 with `--apply`. Version 1.5 could switch SSH password logins back on and could close root login without checking for another administrator. [What changed](#changes-since-v15).
+
+Full reference: [English](zavetsec-harden-ubuntu-reference.html) · [Русский](zavetsec-harden-ubuntu-reference-ru.html) (download and open in a browser).
+
 **Highlights**
 
 - ✅ Dry-run by default — nothing changes until you say so
@@ -62,7 +66,10 @@ Every release is exercised on real VMs through the full `apply → reboot → au
 - [Command-line reference](#command-line-reference)
 - [Tunables](#tunables)
 - [How it works](#how-it-works)
+- [Ubuntu 26.04 desktop](#ubuntu-2604-desktop)
+- [Other scripts](#other-scripts)
 - [Rollback](#rollback)
+- [Changes since v1.5](#changes-since-v15)
 - [Philosophy](#philosophy)
 - [FAQ &amp; caveats](#faq--caveats)
 - [License](#license)
@@ -107,9 +114,9 @@ The things you care about first:
 
 Under the hood:
 
-- **Detection layer** — Ubuntu version, init, container, firewall backend, AppArmor, GUI/headless, live SSH port(s) (IPv6-safe parsing), and `ssh.socket` activation (relevant on 24.04).
+- **Detection layer** — Ubuntu version, init, container, firewall backend, AppArmor, GUI/headless, live SSH port(s) (IPv6-safe parsing), and `ssh.socket` activation (24.04 and later).
 - **Eleven modules** — kernel/network `sysctl`, SSH, password/lockout policy, firewall, auditd, filesystem, service reduction, extras (patching/fail2ban/accounting), AppArmor, and misc.
-- **Anti-lockout** — SSH crypto negotiated only from what the installed `sshd` supports (`ssh -Q`); config validated with `sshd -t` and the *previous* drop-in restored from backup on failure; password auth never disabled unless keys exist; firewall always permits the detected SSH port + loopback + established before default-deny; sudoers changes validated with `visudo` and auto-removed if rejected; faillock PAM wiring refuses to run where `pam_faillock` doesn't exist.
+- **Anti-lockout** — SSH crypto negotiated only from what the installed `sshd` supports (`ssh -Q`); config validated with `sshd -t` and the *previous* drop-in restored from backup on failure; password logins never turned on, and never turned off unless a key exists; root login closed only if another sudo user can log in; services the firewall will cut off are listed first; firewall always permits the detected SSH port + loopback + established before default-deny; sudoers changes validated with `visudo` and auto-removed if rejected; faillock PAM wiring refuses to run where `pam_faillock` doesn't exist.
 - **Idempotent &amp; verified** — safe to run repeatedly; every in-place edit is verified after writing and logs `ERR` instead of a false `OK` if it didn't land. Commented lines (including documentation comments in `login.defs`) are never rewritten.
 
 ---
@@ -118,7 +125,7 @@ Under the hood:
 
 ZavetSec-Harden-Ubuntu intentionally does **not**:
 
-- rewrite `/etc/fstab` automatically (advisory only)
+- rewrite `/etc/fstab` for `/tmp` and `/var/tmp` (advisory only; the one line it adds is `/dev/shm`)
 - force AppArmor profiles into enforce mode
 - disable user namespaces (would break snap, rootless containers, browser sandboxes)
 - disable or remove snap / squashfs
@@ -138,14 +145,14 @@ Being explicit about the boundaries is part of the point: the tool does a well-d
 
 1. **Dry-run by default.** Nothing changes unless you pass `--apply` — and dry-run shows *everything*, including firewall and service actions.
 2. **Backups before every change.** Originals are copied into `state-dir/backup`, preserving paths. Audit and dry-run create no state directory and no rollback files at all — only `--apply` does.
-3. **Auto-generated rollback.** `sudo bash <state-dir>/rollback.sh` reverts the run's changes, re-runs `sysctl --system`, and prints exactly what persists until reboot. If ufw was active *before* the run, rollback restores your previous ruleset instead of disabling the firewall.
+3. **Auto-generated rollback.** `sudo bash <state-dir>/rollback.sh` reverts the run's changes, re-runs `sysctl --system`, reloads the audit rules and SSH config, and prints exactly what persists until reboot. If ufw was active *before* the run, rollback restores your previous ruleset instead of disabling the firewall.
 4. **Detect before act.** Role, firewall backend, MAC, and the live SSH port drive behaviour.
 5. **Anti-lockout guards** on the modules that can strand you:
-   - **SSH** writes a drop-in named `00-…` so it wins under sshd's first-match-wins semantics (a higher number silently loses to `50-cloud-init.conf` on cloud images); filters ciphers/KEX/MACs through `ssh -Q`; runs `sshd -t` and restores the previous drop-in on failure; reloads (never kills) `sshd`; is aware of `ssh.socket` on 24.04; uses `ChallengeResponseAuthentication` on focal where the modern option name doesn't exist yet.
-   - **Firewall** allows SSH/loopback/established *before* default-deny, and is **off on `container-host`** so it never clobbers Docker's own nftables chains.
+   - **SSH** writes a drop-in named `00-…` so it wins under sshd's first-match-wins semantics (a higher number silently loses to `50-cloud-init.conf` on cloud images); filters ciphers/KEX/MACs through `ssh -Q`; runs `sshd -t` and restores the previous drop-in on failure; reloads (never kills) `sshd`; is aware of `ssh.socket` on 24.04+; leaves `PasswordAuthentication` and an existing 2FA setup alone; closes root login only if another sudo user can log in; uses `ChallengeResponseAuthentication` on focal where the modern option name doesn't exist yet.
+   - **Firewall** allows SSH/loopback/established *before* default-deny, lists the services that will become unreachable (keep them with `--allow-ports`), stays out of the way if `firewalld` or `nftables` manages the host, and is **off on `container-host`** so it never clobbers Docker's own nftables chains.
    - **Auth** wires faillock via native `pam-auth-update` with the canonical `preauth / authfail / authsucc` stack (opt-in), and *refuses* to wire it on releases without `pam_faillock` (20.04) instead of writing a broken PAM stack.
    - **Sudo** hardening is validated with `visudo -c` and removed instantly if rejected — sudo cannot be bricked by this tool.
-6. **Never blind-enforce.** AppArmor is enabled but profiles aren't force-`enforce`d. Destructive options (`noexec /tmp`, IPv6 off, `usb-storage` off, `ptrace_scope=2`, audit immutable `-e 2`, faillock PAM wiring) are opt-in.
+6. **Never blind-enforce.** AppArmor is enabled but profiles aren't force-`enforce`d. Destructive options (`noexec /tmp`, IPv6 off, audit immutable `-e 2`, faillock PAM wiring) are opt-in. The `server` profile does set `ptrace_scope=2` and disables `usb-storage`.
 
 > Always keep a second root session open the first time you run `--apply` on a remote host.
 
@@ -247,7 +254,7 @@ Each check yields **PASS / FAIL / WARN / SKIP** with a **HIGH / MED / LOW** seve
 
 ```
   AUDIT SUMMARY
-  Compliance score: 100%  (PASS:92 FAIL:0 WARN:1 SKIP:1)
+  Compliance score: 100%  (PASS:101 FAIL:0 WARN:1 SKIP:0)
 [OK  ] TXT report:  ./zavetsec-audit-web01-20260702-121200.txt
 [OK  ] HTML report: ./zavetsec-audit-web01-20260702-121200.html
 ```
@@ -272,7 +279,7 @@ The role is auto-detected (`container` → `workstation` if a display manager or
 | IP forwarding | off¹ | off¹ | off¹ | **on** (required) |
 | `ptrace_scope` | 1 | 2 | 1 | 1 |
 | Unprivileged eBPF | off | off | **kept** | **kept** (CNI/Cilium) |
-| `usb-storage` | kept | disabled | kept | disabled |
+| `usb-storage` | kept | disabled | kept | kept (module off) |
 | Filesystem module | on | on | on | **off** (overlayfs) |
 | apport | disabled | disabled | **kept** | disabled |
 | cups / avahi | — | disabled | **kept** | disabled |
@@ -295,11 +302,11 @@ Run order and one-liners:
 1. **sysctl-kernel** — kernel info-leak, ASLR, ptrace, eBPF, `protected_*`, coredump hardening
 2. **sysctl-network** — anti-spoofing, redirect/source-route rejection, SYN cookies; role-critical forwarding
 3. **ssh** — modern crypto, `00-` drop-in (wins against cloud-init), `sshd -t` validation, anti-lockout, `ssh.socket`-aware
-4. **auth** — password ageing, version-aware hashing (yescrypt + cost / SHA512 + rounds), pwquality, faillock policy
+4. **auth** — password ageing, version-aware hashing (yescrypt / SHA512 + rounds), pwquality, faillock policy
 5. **firewall** — ufw default-deny inbound, SSH-safe, pins the sysctl values ufw itself would clobber
-6. **auditd** — CIS/STIG-inspired audit rule set (b64 **and** b32 arches)
+6. **auditd** — CIS/STIG-inspired audit rule set (b64 **and** b32 arches, arm64-aware)
 7. **filesystem** — safe mount options, rare-fs blacklist (keeps squashfs)
-8. **services** — disable unneeded daemons, purge legacy cleartext services, blacklist uncommon net protocols
+8. **services** — disable unneeded daemons and their sockets, purge legacy cleartext services, blacklist uncommon net protocols
 9. **extras** — unattended-upgrades, fail2ban (+ update-proof `jail.local`), debsums, needrestart, process accounting, sysstat
 10. **apparmor** — ensure enabled; never blind-enforce
 11. **misc** — coredumps, apport, banners, cron allow-list, Ctrl-Alt-Del, sudo hardening, file permissions
@@ -310,16 +317,16 @@ Run order and one-liners:
 | # | Module | Details |
 |---|--------|---------|
 | 1 | `sysctl-kernel` | `kptr_restrict`, `dmesg_restrict`, `kexec_load_disabled`, `perf_event_paranoid`, full ASLR, `yama.ptrace_scope`, unprivileged eBPF off + JIT hardening, `protected_{hardlinks,symlinks,fifos,regular}`, `dev.tty.ldisc_autoload=0`, `suid_dumpable=0` (skipped where apport is deliberately kept — apport owns it there). User namespaces are **not** disabled. |
-| 2 | `sysctl-network` | reverse-path filter, ICMP redirect/source-route rejection, martian logging, broadcast-ICMP ignore, SYN cookies, `tcp_rfc1337`, IPv6 redirect/RA hardening. IP forwarding is role-critical (kept on for `container-host`). |
-| 3 | `ssh` | Hardened drop-in `00-zavetsec-harden.conf` — sshd is first-match-wins, so the lowest-numbered file beats `50-cloud-init.conf` and friends. Modern KEX/ciphers/MACs (filtered by `ssh -Q`), `PermitRootLogin`, `MaxAuthTries 3`, `MaxSessions`, `LoginGraceTime`, `TCPKeepAlive no`, disabled X11/agent/TCP forwarding, `LogLevel VERBOSE`, banner. Focal-compatible option names. Validated with `sshd -t`; on failure the *previous* drop-in is restored from backup. `ssh.socket`-aware (24.04). |
-| 4 | `auth` | `login.defs` (ageing, `UMASK`), version-aware hashing: `ENCRYPT_METHOD yescrypt` + `YESCRYPT_COST_FACTOR` on 22.04+, `SHA512` + `SHA_CRYPT_*_ROUNDS` on 20.04. `pwquality.conf`, `faillock.conf`. Optional faillock PAM wiring via native `pam-auth-update` using the canonical `preauth(1025) / authfail(0) / authsucc(Additional)` stack (opt-in; lockout risk); refuses on releases without `pam_faillock`. |
-| 5 | `firewall` | ufw default-deny inbound; SSH/loopback/established allowed first. Fixes the active `log_martians=0` lines noble ships in `/etc/ufw/sysctl.conf` **in place** and re-runs `sysctl --system` after `ufw enable`, so `sysctl.d` wins immediately. Pre-existing ruleset snapshotted for rollback. |
-| 6 | `auditd` | auditd + CIS/STIG-aligned rules for **both** `arch=b64` and `arch=b32` (identity, time, MAC, logins, perm/ownership changes, unauthorized access, mounts, deletes, module loading, privileged commands). Immutable `-e 2` opt-in. |
-| 7 | `filesystem` | `nodev,nosuid,noexec` on `/dev/shm`, advisory checks for `/tmp`/`/var/tmp`, rare-fs blacklist. `squashfs` kept (snap). `noexec /tmp` and `usb-storage` off are opt-in. |
-| 8 | `services` | Disables profile-listed services (avahi, rpcbind, cups, bluetooth, …), purges legacy cleartext daemons (telnet, rsh, talk, tftp, nis), blacklists uncommon network protocols (`dccp sctp rds tipc`). |
+| 2 | `sysctl-network` | reverse-path filter, ICMP redirect/source-route rejection, martian logging, broadcast-ICMP ignore, SYN cookies, `tcp_rfc1337`, IPv6 redirect/RA hardening. IP forwarding is role-critical: on for `container-host`, and left alone elsewhere if it is already in use. |
+| 3 | `ssh` | Hardened drop-in `00-zavetsec-harden.conf` — sshd is first-match-wins, so the lowest-numbered file beats `50-cloud-init.conf` and friends. Modern KEX/ciphers/MACs, including post-quantum hybrids (filtered by `ssh -Q`), `PermitRootLogin`, `MaxAuthTries 3`, `MaxSessions`, `LoginGraceTime`, `TCPKeepAlive no`, disabled X11/agent/TCP forwarding, `LogLevel VERBOSE`, banner. Focal-compatible option names. Validated with `sshd -t`; on failure the *previous* drop-in is restored from backup. `ssh.socket`-aware (24.04+). |
+| 4 | `auth` | `login.defs` (ageing, `UMASK`), version-aware hashing: `ENCRYPT_METHOD yescrypt` + `YESCRYPT_COST_FACTOR` on 22.04+ (the cost takes effect on 26.04; PAM on 24.04 ignores it and uses the stock cost), `SHA512` + `SHA_CRYPT_*_ROUNDS` on 20.04. `pwquality.conf`, `faillock.conf`. Optional faillock PAM wiring via native `pam-auth-update` using the canonical `preauth(1025) / authfail(0) / authsucc(Additional)` stack (opt-in; lockout risk); refuses on releases without `pam_faillock`. |
+| 5 | `firewall` | ufw default-deny inbound; SSH/loopback/established allowed first. Fixes the active `log_martians=0` lines noble ships in `/etc/ufw/sysctl.conf` **in place** and re-runs `sysctl --system` after `ufw enable`, so `sysctl.d` wins immediately. Pre-existing ruleset snapshotted for rollback. Affected services are listed; `--allow-ports` keeps them open. |
+| 6 | `auditd` | auditd + CIS/STIG-aligned rules for **both** `arch=b64` and `arch=b32` (identity, time, MAC, logins, perm/ownership changes, unauthorized access, mounts, deletes and renames, module loading, `sudo`/`su`/`passwd`). The number of loaded rules is verified. Log size stays at the auditd defaults. Immutable `-e 2` opt-in. |
+| 7 | `filesystem` | `nodev,nosuid,noexec` on `/dev/shm`, advisory checks for `/tmp`/`/var/tmp`, rare-fs blacklist. `squashfs` kept (snap). `noexec /tmp` is opt-in; `usb-storage` is off on `server`. |
+| 8 | `services` | Disables profile-listed services (avahi, rpcbind, cups, bluetooth, …) with their `.socket`/`.path` units, purges legacy cleartext daemons (telnet, rsh, talk, tftp, nis), blacklists uncommon network protocols (`dccp sctp rds tipc`). |
 | 9 | `extras` | `unattended-upgrades` + enforced `20auto-upgrades` (security patching beats half the sysctls combined; opt-out via tune). `fail2ban` with a `jail.local` that survives package updates — a pre-existing user-managed `jail.local` is never touched. `debsums`, `apt-listchanges`, `needrestart`, `libpam-tmpdir`, `acct`, `sysstat` (collection enabled). |
 | 10 | `apparmor` | Ensures AppArmor installed and enabled; reports complain-mode profiles. Never blind-`enforce`s. |
-| 11 | `misc` | Disables core dumps, disables apport (servers), warning banners, cron/at allow-list (flagged as a MED risk — non-root users lose cron unless added), masks Ctrl-Alt-Del, sudo hardening (`use_pty`, `logfile`; with sudo-rs on 26.04 only `use_pty`, commands go to the journal) validated with `visudo` and auto-removed if rejected, fixes permissions (`/etc/shadow` → `640 root:shadow`, `/etc/sudoers.d` → `750`). |
+| 11 | `misc` | Disables core dumps, disables apport (servers), warning banners, cron/at allow-list (users who already have a crontab are added; others need to be added by an admin), masks Ctrl-Alt-Del, sudo hardening (`use_pty`, `logfile`; with sudo-rs on 26.04 only `use_pty`, commands go to the journal) validated with `visudo` and auto-removed if rejected, fixes permissions (`/etc/shadow` → `640 root:shadow`, `/etc/sudoers.d` → `750`). |
 
 </details>
 
@@ -360,8 +367,9 @@ Set any of these in the environment (`sudo ZS_TUNE_SSH_DISABLE_PASSWORD=1 ./zave
 - **Modules:** `ZS_ENABLE_SYSCTL_KERNEL`, `ZS_ENABLE_SYSCTL_NETWORK`, `ZS_ENABLE_SSH`, `ZS_ENABLE_AUTH`, `ZS_ENABLE_FIREWALL`, `ZS_ENABLE_AUDITD`, `ZS_ENABLE_FILESYSTEM`, `ZS_ENABLE_SERVICES`, `ZS_ENABLE_EXTRAS`, `ZS_ENABLE_APPARMOR`, `ZS_ENABLE_MISC`.
 - **Password/login:** `ZS_TUNE_PASS_MAX_DAYS`, `ZS_TUNE_PASS_MIN_DAYS`, `ZS_TUNE_PASS_WARN_AGE`, `ZS_TUNE_UMASK`, `ZS_TUNE_YESCRYPT_COST`, `ZS_TUNE_SHA_ROUNDS`, `ZS_TUNE_PWQ_MINLEN`, `ZS_TUNE_PWQ_MINCLASS`, `ZS_TUNE_FAILLOCK_DENY`, `ZS_TUNE_FAILLOCK_UNLOCK`, `ZS_TUNE_ENABLE_FAILLOCK_PAM`.
 - **SSH:** `ZS_TUNE_SSH_PERMIT_ROOT`, `ZS_TUNE_SSH_DISABLE_PASSWORD`, `ZS_TUNE_SSH_MAXAUTH`, `ZS_TUNE_SSH_MAXSESSIONS`, `ZS_TUNE_SSH_GRACE`, `ZS_TUNE_SSH_ALIVE_INTERVAL`, `ZS_TUNE_SSH_ALIVE_COUNT`, `ZS_TUNE_SSH_ALLOW_TCP_FWD`, `ZS_TUNE_SSH_X11`, `ZS_TUNE_SSH_TCP_KEEPALIVE`.
-- **Kernel/network:** `ZS_TUNE_NET_FORWARDING`, `ZS_TUNE_PTRACE_SCOPE`, `ZS_TUNE_DISABLE_BPF_UNPRIV`, `ZS_TUNE_DISABLE_USB_STORAGE`, `ZS_TUNE_DISABLE_IPV6`, `ZS_TUNE_NET_PROTO_BLACKLIST`.
+- **Kernel/network:** `ZS_TUNE_NET_FORWARDING`, `ZS_TUNE_FORCE_NO_FORWARDING`, `ZS_TUNE_PTRACE_SCOPE`, `ZS_TUNE_DISABLE_BPF_UNPRIV`, `ZS_TUNE_DISABLE_USB_STORAGE`, `ZS_TUNE_DISABLE_IPV6`, `ZS_TUNE_NET_PROTO_BLACKLIST`.
 - **Extras:** `ZS_TUNE_EXTRA_PKGS`, `ZS_TUNE_AUTO_UPGRADES`, `ZS_TUNE_F2B_BANTIME`, `ZS_TUNE_F2B_FINDTIME`, `ZS_TUNE_F2B_MAXRETRY`.
+- **Firewall:** `ZS_TUNE_ALLOW_PORTS` (same as `--allow-ports`).
 - **Other:** `ZS_TUNE_TMP_NOEXEC`, `ZS_TUNE_AUDIT_IMMUTABLE`, `ZS_TUNE_DISABLE_APPORT`, `ZS_TUNE_SUDO_HARDEN`, `ZS_TUNE_FS_BLACKLIST`, `ZS_TUNE_DISABLE_SERVICES`.
 
 ---
@@ -403,6 +411,20 @@ sudo ./zavetsec-harden-2604-desktop.sh --apply
 sudo ./zavetsec-harden-2604-desktop.sh --apply --enable-firewall --allow-ports 80,443
 ```
 
+---
+
+## Other scripts
+
+Standalone helpers in this repository. Each has its own `--dry-run` or help text in the header (in Russian); they are not part of the hardening script and were not covered by the VM test runs described above.
+
+| Script | What it does |
+|---|---|
+| `chrome-policy-deploy.sh` | Machine-wide Google Chrome security policies, uBlock Origin Lite for all users |
+| `firefox-policy-deploy.sh` | The same for Mozilla Firefox, with full uBlock Origin |
+| `dns-query-log-deploy.sh` | Logs every domain name the machine resolves to a root-only file via `dnsmasq`. This records users' browsing: make sure you are allowed to, and tell them |
+
+---
+
 ## Rollback
 
 Every `--apply` run creates a timestamped state directory with backups, a log, a change list, and a rollback script (audit and dry-run runs create nothing — no empty-rollback clutter):
@@ -411,14 +433,30 @@ Every `--apply` run creates a timestamped state directory with backups, a log, a
 sudo bash /var/log/zavetsec-harden/<timestamp>/rollback.sh
 ```
 
-It restores backed-up files, re-enables disabled/masked services, undoes ufw/sysctl/PAM changes from that run, then re-runs `sysctl --system` and prints an honest summary of what it could and couldn't revert.
+It restores backed-up files, re-enables disabled/masked services, undoes ufw/sysctl/PAM changes and file modes from that run, then re-runs `sysctl --system`, reloads the audit rules and SSH config, and prints what persists until reboot. In the VM tests `/etc` came back identical except for an empty `/etc/fail2ban` directory and auditd's own `audit.rules.prev`.
 
 Know the boundaries — the script itself tells you all of this when it finishes:
 
 - **Rollback is per-run.** Each `rollback.sh` reverts exactly the changes *its* apply made. If you applied several times, run each content-bearing `rollback.sh` from newest to oldest.
-- **Runtime state persists until reboot.** Removing a `sysctl.d` file doesn't reset live kernel values, and loaded audit rules stay loaded — reboot to complete the revert.
+- **Runtime state persists until reboot.** Removing a `sysctl.d` file doesn't reset live kernel values — reboot to complete the revert.
 - **Packages stay by design.** auditd, unattended-upgrades, sysstat etc. remain installed (removing security tooling behind your back would be worse); the exception is fail2ban, which is removed if — and only if — the run being rolled back installed it.
 - **A pre-existing ufw ruleset is restored, not disabled.** If ufw was active before the run, rollback puts your previous rules back; it will never leave you with a firewall you didn't ask to lose.
+- **Scripts generated by v1.5 keep their bugs.** An old `rollback.sh` restores files and modes only partly; updating the tool doesn't fix it.
+
+---
+
+## Changes since v1.5
+
+Found by running the full apply → reboot → rollback cycle on 20.04, 22.04, 24.04 and 26.04 VMs.
+
+- **1.6.1** — Ubuntu 26.04 Server: works with `sudo-rs`; no false warning about `/tmp`.
+- **1.6** —
+  - SSH: no longer forces `PasswordAuthentication yes`; root login is closed only if another admin can log in; hardening on 24.04 no longer reverts silently before the first connection.
+  - Audit: SSH checks that can't run are a FAIL instead of being skipped with a 100% score.
+  - Detection: servers and Docker hosts are no longer mistaken for workstations; IP forwarding in use is kept.
+  - Firewall: lists the services it will cut off; `--allow-ports`.
+  - Rollback: complete, including modes and ufw rules.
+  - `ZS_*` variables from the environment are honoured; a typo in `--only`/`--skip` is an error.
 
 ---
 
@@ -444,6 +482,9 @@ No. It's a baseline-conformance audit and enforcer. For formal CIS/STIG reportin
 **Will it lock me out over SSH?**
 The design goes to real lengths to prevent that (drop-in config, `ssh -Q` crypto filtering, `sshd -t` with restore-from-backup, never disabling passwords without keys, never re-enabling them, keeping root key login when no other sudo user can log in, always allowing the live SSH port before default-deny). Still — keep a second root session open on the first remote `--apply`.
 
+**My website stopped responding after `--apply`.**
+The firewall denies everything inbound except SSH. Run `sudo ufw allow 80,443/tcp`, and next time pass `--allow-ports 80,443`.
+
 **Why is the firewall off on container hosts?**
 Docker inserts its own nftables rules that bypass ufw. Manage container-host ingress at the runtime/orchestrator/cloud-SG layer.
 
@@ -454,12 +495,12 @@ The `workstation` profile deliberately keeps apport, and apport sets `suid_dumpa
 On Desktop images several snap/browser profiles ship in complain mode; the WARN is informational. Review with `aa-status` and `aa-enforce` selectively — the tool won't do it blindly for you.
 
 **I ran rollback but the audit score didn't drop back to the original — is rollback broken?**
-Almost certainly not — three effects stack up. (1) Rollback restores *files*; live kernel parameters and loaded audit rules keep their values until **reboot**. (2) Packages installed by the run stay installed by design, so their checks keep passing. (3) Rollback is **per-run**: if you applied several times, the latest rollback returns you to the state before the *latest* apply — which may already have been hardened by earlier ones. For a clean revert test: fresh VM (or snapshot) → one apply → rollback → reboot → audit.
+Almost certainly not — three effects stack up. (1) Rollback restores *files*; live kernel parameters keep their values until **reboot**. (2) Packages installed by the run stay installed by design, so their checks keep passing. (3) Rollback is **per-run**: if you applied several times, the latest rollback returns you to the state before the *latest* apply — which may already have been hardened by earlier ones. For a clean revert test: fresh VM (or snapshot) → one apply → rollback → reboot → audit.
 
-**Potentially disruptive options** (all opt-in): `noexec /tmp`, IPv6 off, `usb-storage` off, `ptrace_scope=2`, auditd immutable `-e 2`, faillock PAM wiring.
+**Potentially disruptive options:** opt-in — `noexec /tmp`, IPv6 off, auditd immutable `-e 2`, faillock PAM wiring; on by default in the `server` profile — `usb-storage` off, `ptrace_scope=2`.
 
 **Can I run it in CI?**
-Yes. `--audit` needs no confirmation and exits cleanly; the TXT report diffs well across runs. `--apply` prompts for confirmation only on an interactive TTY. Non-root audit runs work (with reduced coverage, clearly flagged) and fall back to a `/tmp` state dir automatically.
+Yes. `--audit` needs no confirmation and exits cleanly; the TXT report diffs well across runs. `--apply` prompts for confirmation only on an interactive TTY. Non-root audit runs work (with reduced coverage, clearly flagged) and create no state directory.
 
 ---
 

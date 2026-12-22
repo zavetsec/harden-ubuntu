@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ZavetSec-Harden-Ubuntu v1.5 — Complete Reference</title>
+<title>ZavetSec-Harden-Ubuntu v1.6.1 — Complete Reference</title>
 <style>
 /* self-contained: zero external requests. Brand fonts apply when installed
    locally, otherwise system fallbacks take over. */
@@ -106,6 +106,7 @@ li{margin:5px 0}
 .mod .mh .mk{color:var(--dim);font-size:12px}
 .mod .mb{padding:14px 18px}
 footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-spacing:.06em}
+@media (max-width:760px){table,.flow{display:block;overflow-x:auto}td code{white-space:normal;overflow-wrap:anywhere}}
 </style>
 </head>
 <body>
@@ -114,8 +115,8 @@ footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-
 <!-- ============================== HEADER ============================== -->
 <div class="hdr">
   <div class="brand">ZAVETSEC // DEFENSIVE TOOLING</div>
-  <h1>ZavetSec-Harden-Ubuntu <span class="ver">v1.5-ubuntu</span></h1>
-  <p class="sub">Single-file security hardening and compliance auditing for Ubuntu 20.04 / 22.04 / 24.04.
+  <h1>ZavetSec-Harden-Ubuntu <span class="ver">v1.6.1-ubuntu</span></h1>
+  <p class="sub">Single-file security hardening and compliance auditing for Ubuntu 20.04 / 22.04 / 24.04 / 26.04 Server.
   One Bash script, zero dependencies: it detects the host, selects a role-appropriate profile,
   then either measures compliance against the baseline or enforces it — backing up every change
   and providing a one-command rollback.</p>
@@ -125,6 +126,11 @@ footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-
     <div class="it"><span class="dot b"></span>11 MODULES · 90+ CHECKS</div>
   </div>
 </div>
+
+<div class="alert"><h4>RAN v1.5 BEFORE? RUN 1.6.1</h4>
+Version 1.5 could switch password logins back on where they had been disabled, and could close root login without
+checking that another administrator exists. Running <code>--apply</code> with 1.6.1 removes the forced
+<code>PasswordAuthentication yes</code>. Details are in section 13.</div>
 
 <!-- ============================== 01 ============================== -->
 <section>
@@ -141,7 +147,9 @@ This tool is built the opposite way: <strong>Ubuntu only, role-aware, audit-firs
 <li>cloud images ship a <code>50-cloud-init.conf</code> that silently overrides carelessly named drop-ins —
 our config is named <code>00-…</code> and wins under sshd's first-match-wins semantics;</li>
 <li>stock ufw on noble actively resets <code>log_martians=0</code> on every start — the tool fixes
-ufw's own sysctl file in place.</li>
+ufw's own sysctl file in place;</li>
+<li>26.04 ships <code>sudo-rs</code> instead of sudo, and it has no <code>Defaults logfile</code> — only <code>use_pty</code> is written there;</li>
+<li>on 24.04 <code>/run/sshd</code> doesn't exist until the first SSH connection and <code>sshd -t</code> fails without it — the tool creates it.</li>
 </ul>
 <p>Every release is exercised on real VMs through the full
 <code>apply → reboot → audit → rollback → apply</code> cycle. That process caught — and fixed —
@@ -179,13 +187,14 @@ so an incomplete score never misleads anyone.</div>
                                        │
                                        ▼
                              rollback (one command, full revert of the run)</div></div>
-<p>Detection covers: distribution and release (20.04/22.04/24.04), init system, container status,
+<p>Detection covers: distribution and release (20.04/22.04/24.04/26.04), init system, container status,
 firewall backend and whether it's active (SIGPIPE-safe), MAC (AppArmor), GUI presence,
 live SSH port(s) — taken from both the config <em>and</em> <code>ss</code>, with IPv6-safe address
-parsing — plus <code>ssh.socket</code> activation on 24.04, and the machine's role. The role is
-inferred automatically: container → <code>container-host</code>; GUI present → <code>workstation</code>;
-dockerd/kubelet running → server is promoted to <code>container-host</code>; otherwise →
-<code>server</code>. Override the role with <code>--role</code>, the profile with <code>--profile</code>.</p>
+parsing — plus <code>ssh.socket</code> activation on 24.04+ (the port is read from the unit as well), and the machine's role. The role is
+inferred automatically: container → <code>container-host</code>; a display manager or desktop session installed → <code>workstation</code>;
+dockerd/kubelet/k3s present → server is promoted to <code>container-host</code>; otherwise →
+<code>server</code>. <code>graphical.target</code> is not treated as a desktop: it is the default on Ubuntu Server too.
+Override the role with <code>--role</code>, the profile with <code>--profile</code>.</p>
 </section>
 
 <!-- ============================== 04 ============================== -->
@@ -197,10 +206,10 @@ not have its firewall touched; a workstation needs printing, apport, and removab
 <table>
 <tr><th>Setting</th><th class="c">defaults</th><th class="c">server</th><th class="c">workstation</th><th class="c">container-host</th></tr>
 <tr><td>Firewall default-deny</td><td class="c off">off</td><td class="c on">on</td><td class="c on">on</td><td class="c off">off (runtime owns rules)</td></tr>
-<tr><td>IP forwarding</td><td class="c off">off</td><td class="c off">off</td><td class="c off">off</td><td class="c kept">on (required)</td></tr>
+<tr><td>IP forwarding</td><td class="c off">off*</td><td class="c off">off*</td><td class="c off">off*</td><td class="c kept">on (required)</td></tr>
 <tr><td>ptrace_scope</td><td class="c">1</td><td class="c">2</td><td class="c">1</td><td class="c">1</td></tr>
 <tr><td>Unprivileged eBPF</td><td class="c off">off</td><td class="c off">off</td><td class="c kept">kept</td><td class="c kept">kept (CNI/Cilium)</td></tr>
-<tr><td>usb-storage</td><td class="c kept">kept</td><td class="c off">disabled</td><td class="c kept">kept</td><td class="c off">disabled</td></tr>
+<tr><td>usb-storage</td><td class="c kept">kept</td><td class="c off">disabled</td><td class="c kept">kept</td><td class="c kept">kept (filesystem module off)</td></tr>
 <tr><td>Filesystem module</td><td class="c on">on</td><td class="c on">on</td><td class="c on">on</td><td class="c off">off (overlayfs)</td></tr>
 <tr><td>apport</td><td class="c off">disabled</td><td class="c off">disabled</td><td class="c kept">kept</td><td class="c off">disabled</td></tr>
 <tr><td>cups / avahi</td><td class="c">—</td><td class="c off">disabled</td><td class="c kept">kept</td><td class="c off">disabled</td></tr>
@@ -208,6 +217,8 @@ not have its firewall touched; a workstation needs printing, apport, and removab
 <tr><td>MaxSessions</td><td class="c">4</td><td class="c">2</td><td class="c">4</td><td class="c">4</td></tr>
 <tr><td>Automatic security upgrades</td><td class="c on">on</td><td class="c on">on</td><td class="c on">on</td><td class="c on">on</td></tr>
 </table>
+<p>* If forwarding is already on (VPN, VMs, containers), the tool warns and leaves it on.
+Force it off with <code>ZS_TUNE_FORCE_NO_FORWARDING=1</code>.</p>
 <div class="note"><h4>WHY IT'S BUILT THIS WAY</h4>
 Docker publishes ports through its own nftables chains <strong>that bypass ufw</strong> —
 so the firewall module is intentionally off on container-host, and the tool warns about it.
@@ -227,7 +238,7 @@ the same baseline — an audit's FAIL list is precisely what apply will change.<
 Every key:</p>
 <table>
 <tr><th>Key</th><th class="c">Value</th><th>What it buys you</th></tr>
-<tr><td><code>kernel.kptr_restrict</code></td><td class="c">2</td><td>kernel addresses in /proc hidden even from processes without CAP_SYSLOG — exploits that need kernel offsets get harder to build</td></tr>
+<tr><td><code>kernel.kptr_restrict</code></td><td class="c">2</td><td>kernel addresses in /proc hidden from every process, privileged ones included — exploits that need kernel offsets get harder to build</td></tr>
 <tr><td><code>kernel.dmesg_restrict</code></td><td class="c">1</td><td>the kernel ring buffer (dmesg) becomes privileged-only — it leaks addresses and hardware details</td></tr>
 <tr><td><code>kernel.printk</code></td><td class="c">3 3 3 3</td><td>the console stops being flooded with kernel messages — fewer info leaks on a physical terminal</td></tr>
 <tr><td><code>kernel.kexec_load_disabled</code></td><td class="c">1</td><td>kexec disabled — the running kernel can't be swapped for another one without a reboot (irreversible until reboot)</td></tr>
@@ -252,7 +263,7 @@ Every key:</p>
 <table>
 <tr><th>Key (all + default)</th><th class="c">Value</th><th>What it buys you</th></tr>
 <tr><td><code>net.ipv4.conf.*.rp_filter</code></td><td class="c">1</td><td>reverse-path filter: packets whose source address isn't reachable via the ingress interface are dropped — baseline anti-spoofing</td></tr>
-<tr><td><code>net.ipv4.conf.*.accept_redirects</code><br><code>net.ipv6.conf.*.accept_redirects</code></td><td class="c">0</td><td>ICMP redirects ignored — a network neighbour can't reroute your traffic through itself (MITM)</td></tr>
+<tr><td><code>net.ipv4.conf.*.accept_redirects</code><br><code>net.ipv6.conf.*.accept_redirects</code></td><td class="c">0</td><td>ICMP redirects ignored — a network neighbour can't reroute your traffic through itself (MITM). Applied to interfaces that are already up too, no reboot needed</td></tr>
 <tr><td><code>net.ipv4.conf.*.secure_redirects</code></td><td class="c">0</td><td>the same even from “trusted” gateways — gateways get compromised too</td></tr>
 <tr><td><code>net.ipv4.conf.*.send_redirects</code></td><td class="c">0</td><td>the host doesn't emit redirects itself — it won't take part in rerouting anyone's traffic</td></tr>
 <tr><td><code>net.ipv4.conf.*.accept_source_route</code><br><code>net.ipv6.conf.*.accept_source_route</code></td><td class="c">0</td><td>source routing refused — a sender can't dictate a packet's path through your network</td></tr>
@@ -261,8 +272,8 @@ Every key:</p>
 <tr><td><code>net.ipv4.icmp_ignore_bogus_error_responses</code></td><td class="c">1</td><td>garbage ICMP errors stay out of the logs</td></tr>
 <tr><td><code>net.ipv4.tcp_syncookies</code></td><td class="c">1</td><td>SYN cookies — the server stays reachable under SYN flood</td></tr>
 <tr><td><code>net.ipv4.tcp_rfc1337</code></td><td class="c">1</td><td>TIME-WAIT assassination protection — RSTs can't kill sockets in TIME-WAIT</td></tr>
-<tr><td><code>net.ipv6.conf.*.accept_ra</code></td><td class="c">0</td><td>Router Advertisements ignored on server profiles — a rogue RA can't push routes/addresses (workstation keeps SLAAC untouched)</td></tr>
-<tr><td><code>net.ipv4.ip_forward</code><br><code>net.ipv6.conf.*.forwarding</code></td><td class="c">0 / 1</td><td>forwarding off — the host isn't a router; <strong>forced to 1 on container-host</strong>, otherwise containers lose networking</td></tr>
+<tr><td><code>net.ipv6.conf.*.accept_ra</code></td><td class="c">0</td><td>Router Advertisements ignored on server profiles — a rogue RA can't push routes/addresses (workstation keeps SLAAC untouched). Skipped with a warning when the default IPv6 route comes from RA</td></tr>
+<tr><td><code>net.ipv4.ip_forward</code><br><code>net.ipv6.conf.*.forwarding</code></td><td class="c">0 / 1</td><td>forwarding off — the host isn't a router; <strong>forced to 1 on container-host</strong>, otherwise containers lose networking. On other profiles, forwarding that is already on is left on</td></tr>
 <tr><td><code>net.ipv6.conf.*.disable_ipv6</code></td><td class="c"><span class="tag t-opt">OPT-IN</span></td><td>full IPv6 shutdown — only via explicit <code>ZS_TUNE_DISABLE_IPV6=1</code>: on hosts with working v6 this is a connectivity cut</td></tr>
 </table>
 </div></div>
@@ -274,10 +285,10 @@ prefix is not cosmetic: sshd is first-match-wins, and a higher-numbered file sil
 <p>Every directive in the drop-in:</p>
 <table>
 <tr><th>Directive</th><th class="c">Value</th><th>Why</th></tr>
-<tr><td><code>PermitRootLogin</code></td><td class="c">no / prohibit-password</td><td>root-by-password is the number-one brute-force target; named profiles close root login entirely</td></tr>
-<tr><td><code>PasswordAuthentication</code></td><td class="c">yes → no <span class="tag t-opt">OPT-IN</span></td><td>disabled only via <code>SSH_DISABLE_PASSWORD=1</code> and <strong>only if authorized_keys are found</strong> — anything else is self-lockout</td></tr>
+<tr><td><code>PermitRootLogin</code></td><td class="c">no / prohibit-password</td><td>root-by-password is the number-one brute-force target; named profiles close root login entirely, but <strong>only if another sudo user can log in</strong>; otherwise root key login stays and the tool warns</td></tr>
+<tr><td><code>PasswordAuthentication</code></td><td class="c">unchanged / no <span class="tag t-opt">OPT-IN</span></td><td>left as you configured it by default: the tool <strong>never turns passwords on</strong>. Disabled only via <code>ZS_TUNE_SSH_DISABLE_PASSWORD=1</code>, and only if a sudo user or root has a key</td></tr>
 <tr><td><code>PermitEmptyPasswords</code></td><td class="c">no</td><td>accounts with empty passwords can't log in over SSH</td></tr>
-<tr><td><code>KbdInteractiveAuthentication</code></td><td class="c">no</td><td>closes the side door for password-style logins; written as the legacy <code>ChallengeResponseAuthentication</code> on focal</td></tr>
+<tr><td><code>KbdInteractiveAuthentication</code></td><td class="c">no</td><td>closes the side door for password-style logins; written as the legacy <code>ChallengeResponseAuthentication</code> on focal. Left on when <code>AuthenticationMethods</code> uses it (2FA)</td></tr>
 <tr><td><code>MaxAuthTries</code></td><td class="c">3</td><td>three attempts per connection — brute force gets pricier, legitimate users don't notice</td></tr>
 <tr><td><code>MaxSessions</code></td><td class="c">2 / 4</td><td>multiplexed-session cap; 4 outside servers so ControlMaster and VS Code Remote keep working</td></tr>
 <tr><td><code>LoginGraceTime</code></td><td class="c">30</td><td>half a minute to authenticate — stalled half-open connections don't accumulate</td></tr>
@@ -292,16 +303,16 @@ prefix is not cosmetic: sshd is first-match-wins, and a higher-numbered file sil
 <tr><td><code>Compression</code></td><td class="c">no</td><td>pre-auth compression has a vulnerability history; modern links don't need it anyway</td></tr>
 <tr><td><code>LogLevel</code></td><td class="c">VERBOSE</td><td>key fingerprints land in the log — you can tell <em>whose</em> key was used to get in</td></tr>
 <tr><td><code>Banner</code></td><td class="c">/etc/issue.net</td><td>the legal warning is shown before login</td></tr>
-<tr><td><code>KexAlgorithms</code></td><td class="c">list</td><td>sntrup761x25519 (post-quantum hybrid), curve25519, DH group16/18 — <strong>filtered through <code>ssh -Q</code></strong> against the actual sshd</td></tr>
+<tr><td><code>KexAlgorithms</code></td><td class="c">list</td><td>mlkem768x25519 and sntrup761x25519 (post-quantum hybrids), curve25519, DH group16/18 — <strong>filtered through <code>ssh -Q</code></strong> against the actual sshd</td></tr>
 <tr><td><code>Ciphers</code></td><td class="c">list</td><td>chacha20-poly1305, AES-GCM, AES-CTR — AEAD and CTR only, no CBC anywhere</td></tr>
 <tr><td><code>MACs</code></td><td class="c">list</td><td>ETM variants only (encrypt-then-MAC): hmac-sha2-512/256-etm, umac-128-etm</td></tr>
 </table>
 <div class="ok"><h4>GUARANTEES</h4>
 <code>sshd -t</code> runs before any reload; on failure the <strong>previous drop-in is restored
-from backup</strong> — never just deleted. Password authentication is only ever disabled when
-authorized_keys exist for root or users, and only behind the explicit opt-in
-<code>ZS_TUNE_SSH_DISABLE_PASSWORD=1</code>. sshd is reloaded, never killed, and
-<code>ssh.socket</code> activation on 24.04 is handled correctly.</div>
+from backup</strong> — never just deleted. Password logins are never
+turned on, and are turned off only by opt-in and when a key exists. Root login is not closed if nobody
+else could log in. sshd is reloaded, never killed, and
+<code>ssh.socket</code> activation on 24.04+ is handled correctly.</div>
 </div></div>
 
 <div class="mod"><div class="mh"><span class="num">4</span><span class="mn">AUTH</span><span class="mk">passwords and lockout policy</span></div><div class="mb">
@@ -312,7 +323,7 @@ authorized_keys exist for root or users, and only behind the explicit opt-in
 <tr><td><code>login.defs · PASS_WARN_AGE</code></td><td class="c">14</td><td>two weeks' warning before expiry</td></tr>
 <tr><td><code>login.defs · UMASK</code></td><td class="c">027 / 022</td><td>new files unreadable by “others”; relaxed on workstation where file sharing between users is expected</td></tr>
 <tr><td><code>login.defs · ENCRYPT_METHOD</code></td><td class="c">YESCRYPT / SHA512</td><td>release-aware hash choice: yescrypt (memory-hard, GPU-resistant) on 22.04+, SHA512 on focal where yescrypt doesn't exist</td></tr>
-<tr><td><code>login.defs · YESCRYPT_COST_FACTOR</code></td><td class="c">8</td><td>yescrypt cost (stock 5): GPU cracking gets orders of magnitude more expensive, logins slower by fractions of a second</td></tr>
+<tr><td><code>login.defs · YESCRYPT_COST_FACTOR</code></td><td class="c">8</td><td>yescrypt cost (stock 5): cracking gets roughly 8× more expensive. <strong>Effective on 26.04</strong>; on 24.04 PAM does not read this setting and new passwords get the stock cost</td></tr>
 <tr><td><code>login.defs · SHA_CRYPT_MIN/MAX_ROUNDS</code></td><td class="c">10000</td><td>on focal — SHA512 round count doubled over the 5000 default</td></tr>
 <tr><td><code>login.defs · FAILLOG_ENAB</code></td><td class="c">yes</td><td>failed-login accounting enabled</td></tr>
 <tr><td><code>pwquality.conf · minlen</code></td><td class="c">14</td><td>minimum length — length beats complexity: 14 characters is practically uncrackable offline</td></tr>
@@ -343,8 +354,14 @@ rollback restores those rules instead of disabling the firewall;</li>
 are fixed <strong>in place</strong> (appending <code>=1</code> at the end isn't enough — ufw
 applies that file on every start);</li>
 <li>after <code>ufw enable</code>, <code>sysctl --system</code> is re-run so the values from
-<code>/etc/sysctl.d</code> win immediately, not just at the next boot.</li>
+<code>/etc/sysctl.d</code> win immediately, not just at the next boot;</li>
+<li><strong>services that will become unreachable from outside are listed before ufw is enabled.</strong> Keep the
+ones you need with <code>--allow-ports 80,443</code> (<code>51820/udp</code> works too);</li>
+<li>if <code>firewalld</code> or <code>nftables</code> already manages the host, ufw is not enabled on top;</li>
+<li>rollback restores ufw's default policies and rules even if ufw was inactive before the run.</li>
 </ul>
+<div class="alert"><h4>WEB SERVERS <span class="tag t-high">IMPORTANT</span></h4>
+Without <code>--allow-ports</code> only SSH stays reachable: a site on 80/443 goes dark.</div>
 <div class="alert"><h4>DOCKER <span class="tag t-high">IMPORTANT</span></h4>
 Docker publishes container ports through its own nftables chains that bypass ufw — the module
 is disabled by the container-host profile; filter at the orchestrator or cloud-security-group layer.</div>
@@ -352,8 +369,8 @@ is disabled by the container-host profile; filter at the orchestrator or cloud-s
 
 <div class="mod"><div class="mh"><span class="num">6</span><span class="mn">AUDITD</span><span class="mk">the kernel's security journal</span></div><div class="mb">
 <p>Installs auditd and writes a CIS/STIG-informed rule set for <strong>both architectures</strong>
-(<code>arch=b64</code> and <code>arch=b32</code>), loaded via <code>augenrules --load</code> with the
-result verified. Rule groups by key:</p>
+(<code>arch=b64</code> and <code>arch=b32</code>), loaded via <code>augenrules --load</code> with a check
+that every rule was loaded. On arm64, syscalls that don't exist there are left out. Rule groups by key:</p>
 <table>
 <tr><th>Key (-k)</th><th>What is watched</th><th>Why</th></tr>
 <tr><td><code>auditconfig</code></td><td>writes to /etc/audit/, libaudit.conf</td><td>an attempt to blind the audit trail is itself an attack indicator</td></tr>
@@ -366,11 +383,12 @@ result verified. Rule groups by key:</p>
 <tr><td><code>perm_mod</code></td><td>chmod/chown/setxattr families (auid≥1000)</td><td>permission changes by real users — escalation and persistence</td></tr>
 <tr><td><code>access</code></td><td>open/creat/truncate returning EACCES/EPERM (auid≥1000)</td><td>failed access attempts — reconnaissance and path probing</td></tr>
 <tr><td><code>mounts</code></td><td>mount (auid≥1000)</td><td>user-initiated mounts — data exfil, noexec bypass</td></tr>
-<tr><td><code>delete</code></td><td>unlink/rename (auid≥1000)</td><td>deletions and renames — evidence destruction</td></tr>
+<tr><td><code>delete</code></td><td>unlink/rename, including renameat2, which <code>mv</code> uses (auid≥1000)</td><td>deletions and renames — evidence destruction</td></tr>
 <tr><td><code>modules</code></td><td>insmod/rmmod/modprobe + init_module syscalls</td><td>kernel-module loading — rootkits</td></tr>
-<tr><td><code>privileged</code></td><td>execution of the system's suid/sgid binaries</td><td>every use of a privileged program lands in the journal</td></tr>
+<tr><td><code>privileged</code></td><td>running sudo, su, passwd (auid≥1000)</td><td>privilege elevation and password changes land in the journal</td></tr>
 </table>
-<p>The daemon itself is configured too: log rotation and disk-full behaviour.
+<p>The daemon itself is not reconfigured: Ubuntu's stock limits apply (5 files of 8 MB, rotated).
+Raise them in <code>/etc/audit/auditd.conf</code> if you need a longer history.
 <span class="tag t-opt">OPT-IN</span> The immutable mode <code>-e 2</code> (rules unchangeable
 until reboot — even for root) via <code>ZS_TUNE_AUDIT_IMMUTABLE=1</code>.</p>
 </div></div>
@@ -379,8 +397,8 @@ until reboot — even for root) via <code>ZS_TUNE_AUDIT_IMMUTABLE=1</code>.</p>
 <table>
 <tr><th>Target</th><th class="c">Action</th><th>Why</th></tr>
 <tr><td><code>/dev/shm</code></td><td class="c">nodev,nosuid,noexec</td><td>shared memory is a favourite home for fileless payloads; options written to fstab and applied by an immediate remount</td></tr>
-<tr><td><code>/tmp</code>, <code>/var/tmp</code></td><td class="c">advisory</td><td>fstab is never rewritten automatically (see “what it deliberately doesn't do”); <code>noexec</code> on /tmp is <span class="tag t-opt">OPT-IN</span> because it breaks installers and some builds</td></tr>
-<tr><td><code>cramfs freevxfs jffs2 hfs hfsplus udf</code></td><td class="c">blacklist</td><td>rare filesystems = rarely audited kernel code with a CVE history; blocked via <code>install … /bin/true</code> plus unload. <strong>squashfs is kept</strong> — snap needs it</td></tr>
+<tr><td><code>/tmp</code>, <code>/var/tmp</code></td><td class="c">advisory</td><td>missing options are pointed out; fstab is never rewritten automatically (see “what it deliberately doesn't do”); <code>noexec</code> on /tmp is <span class="tag t-opt">OPT-IN</span> because it breaks installers and some builds</td></tr>
+<tr><td><code>cramfs freevxfs jffs2 hfs hfsplus udf</code></td><td class="c">blacklist</td><td>rare filesystems = rarely audited kernel code with a CVE history; blocked via <code>install … /bin/true</code>; a module already loaded goes away at the next reboot. <strong>squashfs is kept</strong> — snap needs it</td></tr>
 <tr><td><code>usb-storage</code></td><td class="c"><span class="tag t-opt">OPT-IN</span> (server: on)</td><td>USB drives are a data-exfil and payload-delivery channel; physical USB is rarely legitimate on a server</td></tr>
 </table>
 </div></div>
@@ -393,7 +411,8 @@ until reboot — even for root) via <code>ZS_TUNE_AUDIT_IMMUTABLE=1</code>.</p>
 <tr><td>Legacy sockets (mask)</td><td>telnet/rsh/rlogin/rexec .socket</td><td>masking guarantees the socket can't come back to life even if the package returns</td></tr>
 <tr><td>Kernel protocols (blacklist)</td><td>dccp, sctp, rds, tipc</td><td>unused network protocols = unused kernel code with a CVE record (RDS is infamous)</td></tr>
 </table>
-<p>Every disablement lands in the rollback script with its re-enable command.</p>
+<p>A service is stopped together with its <code>.socket</code> and <code>.path</code> units, which would otherwise start it again.
+Every disablement lands in the rollback script. Purged legacy packages are not reinstalled by rollback.</p>
 </div></div>
 
 <div class="mod"><div class="mh"><span class="num">9</span><span class="mn">EXTRAS</span><span class="mk">patching, brute-force defence, accounting</span></div><div class="mb">
@@ -424,11 +443,11 @@ unpredictable ways; enforcing specific profiles stays a deliberate admin decisio
 <tr><td>systemd coredump.conf</td><td class="c">Storage=none, ProcessSizeMax=0</td><td>systemd-coredump bypasses ulimit — it gets closed separately</td></tr>
 <tr><td>apport</td><td class="c">off (server)</td><td>the crash reporter collects dumps and metadata; unnecessary on servers, deliberately kept on workstation</td></tr>
 <tr><td>issue / issue.net banners</td><td class="c">warning text</td><td>the “authorized access only” statement is legally on record before login</td></tr>
-<tr><td>cron.allow / at.allow</td><td class="c">600, root only <span class="tag t-med">MED</span></td><td>schedulers are persistence classics; allow-list instead of deny-list. The tool warns explicitly: regular users lose cron until added</td></tr>
+<tr><td>cron.allow / at.allow</td><td class="c">640, root:crontab / root:daemon <span class="tag t-med">MED</span></td><td>schedulers are persistence classics; allow-list instead of deny-list. Users who already have a crontab are added automatically; everyone else is added by the admin</td></tr>
 <tr><td>cron.* directories</td><td class="c">go-rwx</td><td>job contents unreadable by the unprivileged — less reconnaissance material</td></tr>
 <tr><td><code>ctrl-alt-del.target</code></td><td class="c">masked</td><td>no accidental or malicious console reboot</td></tr>
 <tr><td>sudo: <code>Defaults use_pty</code></td><td class="c">on</td><td>sudo always runs in its own PTY — defeats controlling-terminal hijacking by background processes</td></tr>
-<tr><td>sudo: <code>Defaults logfile</code></td><td class="c">/var/log/sudo.log</td><td>a sudo trail independent of syslog. The file is checked with <code>visudo -c</code> and <strong>removed instantly if the validator rejects it</strong> — this module cannot brick sudo</td></tr>
+<tr><td>sudo: <code>Defaults logfile</code></td><td class="c">/var/log/sudo.log</td><td>a sudo trail independent of syslog. <code>sudo-rs</code> on 26.04 has no such option: commands are in <code>journalctl -t sudo</code> there. The file is checked with <code>visudo -c</code> and <strong>removed instantly if the validator rejects it</strong> — this module cannot brick sudo</td></tr>
 <tr><td><code>/etc/shadow</code></td><td class="c">640 root:shadow</td><td>password hashes readable only by root and the shadow group</td></tr>
 <tr><td><code>/etc/passwd</code>, <code>/etc/group</code></td><td class="c">644</td><td>canonical permissions — no tighter (legitimate programs read them), no looser</td></tr>
 <tr><td><code>/etc/sudoers.d</code></td><td class="c">750</td><td>sudo rules unreadable by the unprivileged</td></tr>
@@ -456,6 +475,7 @@ login.defs) are never rewritten.</li>
 is required; in CI/automation the prompt is skipped.</li>
 <li><strong>Non-Ubuntu is refused</strong> without <code>--force</code>; derivatives
 (Mint, Pop!_OS) are detected and allowed with a warning.</li>
+<li><strong>A typo in <code>--only</code>/<code>--skip</code></strong> is an error (exit code 2), not a silent no-op.</li>
 </ul>
 </div>
 <div class="alert"><h4>FIRST REMOTE APPLY</h4>
@@ -504,18 +524,22 @@ business phoning home.</li>
 with backups, a log, the change list and the rollback script:</p>
 <pre><span class="k">sudo</span> bash /var/log/zavetsec-harden/&lt;timestamp&gt;/rollback.sh</pre>
 <p>It restores files from backup, re-enables disabled/masked services, undoes the run's
-ufw/sysctl/PAM changes, then runs <code>sysctl --system</code> and prints an honest summary.
+ufw/sysctl/PAM changes and file modes, then runs <code>sysctl --system</code>, reloads the audit rules and the SSH
+config (after <code>sshd -t</code>) and prints what persists until reboot. It also works after an interrupted apply.
 The boundaries — the script itself tells you all of this when it finishes:</p>
 <ul>
 <li><strong>Rollback is per-run.</strong> Each rollback.sh reverts exactly what <em>its</em> apply
 changed. Applied several times? Run each content-bearing rollback from newest to oldest.</li>
 <li><strong>Runtime state persists until reboot.</strong> Deleting a sysctl file doesn't reset the
-values inside the kernel, and loaded audit rules stay loaded — a full revert needs a reboot.</li>
+values inside the kernel — a full revert needs a reboot.</li>
 <li><strong>Packages stay by design.</strong> auditd, unattended-upgrades, sysstat are not removed
 (uninstalling security tooling behind your back would be worse); the exception is fail2ban,
 removed if — and only if — the run being rolled back installed it.</li>
 <li><strong>A pre-existing ufw ruleset is restored, not disabled.</strong> If the firewall was
 active before the run, rollback puts your previous rules back.</li>
+<li><strong>What is left after rollback and reboot</strong>, from comparing <code>/etc</code> on 20.04–26.04: an empty
+<code>/etc/fail2ban</code> directory and auditd's own <code>audit.rules.prev</code> copy.</li>
+<li><strong>A rollback.sh made by v1.5</strong> still has the old bugs (files and modes only partly restored); updating the tool does not fix it.</li>
 </ul>
 </section>
 
@@ -523,20 +547,22 @@ active before the run, rollback puts your previous rules back.</li>
 <section>
 <h2><span class="num">09</span> KEY TUNABLES</h2>
 <p>Every parameter is a variable in <code>load_profile</code>; change them in a profile or pass
-them through the environment. The essentials:</p>
+them through the environment, which wins over the profile: <code>sudo ZS_TUNE_SSH_DISABLE_PASSWORD=1 ./zavetsec-harden-ubuntu.sh --apply</code>. The essentials:</p>
 <table>
 <tr><th>Variable</th><th>Default</th><th>What it controls</th></tr>
 <tr><td><code>ZS_ENABLE_&lt;MODULE&gt;</code></td><td>per profile</td><td>toggles any of the 11 modules</td></tr>
 <tr><td><code>ZS_TUNE_PASS_MAX_DAYS</code></td><td>365</td><td>maximum password age</td></tr>
 <tr><td><code>ZS_TUNE_UMASK</code></td><td>027</td><td>default umask (022 on workstation)</td></tr>
-<tr><td><code>ZS_TUNE_YESCRYPT_COST</code> / <code>SHA_ROUNDS</code></td><td>8 / 10000</td><td>password-hashing cost</td></tr>
+<tr><td><code>ZS_TUNE_YESCRYPT_COST</code> / <code>SHA_ROUNDS</code></td><td>8 / 10000</td><td>password-hashing cost (yescrypt: see the caveat in the auth module)</td></tr>
 <tr><td><code>ZS_TUNE_PWQ_MINLEN</code> / <code>MINCLASS</code></td><td>14 / 4</td><td>password complexity requirements</td></tr>
 <tr><td><code>ZS_TUNE_ENABLE_FAILLOCK_PAM</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>wiring faillock into the PAM stack</td></tr>
 <tr><td><code>ZS_TUNE_SSH_PERMIT_ROOT</code></td><td>per profile</td><td>PermitRootLogin</td></tr>
 <tr><td><code>ZS_TUNE_SSH_DISABLE_PASSWORD</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>disable password SSH (only when keys exist)</td></tr>
+<tr><td><code>ZS_TUNE_ALLOW_PORTS</code></td><td>empty</td><td>same as <code>--allow-ports</code></td></tr>
+<tr><td><code>ZS_TUNE_FORCE_NO_FORWARDING</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>turn IP forwarding off even if it is in use</td></tr>
 <tr><td><code>ZS_TUNE_AUTO_UPGRADES</code></td><td>1</td><td>automatic security upgrades</td></tr>
 <tr><td><code>ZS_TUNE_F2B_BANTIME / FINDTIME / MAXRETRY</code></td><td>1h / 10m / 5</td><td>fail2ban policy</td></tr>
-<tr><td><code>ZS_TUNE_SUDO_HARDEN</code></td><td>1</td><td>use_pty + logfile for sudo</td></tr>
+<tr><td><code>ZS_TUNE_SUDO_HARDEN</code></td><td>1</td><td>use_pty + logfile for sudo (use_pty only on sudo-rs)</td></tr>
 <tr><td><code>ZS_TUNE_TMP_NOEXEC</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>noexec on /tmp</td></tr>
 <tr><td><code>ZS_TUNE_DISABLE_IPV6</code></td><td>0 <span class="tag t-opt">OPT-IN</span></td><td>full IPv6 shutdown</td></tr>
 <tr><td><code>ZS_TUNE_DISABLE_USB_STORAGE</code></td><td>0 (1 on server)</td><td>usb-storage blacklist</td></tr>
@@ -580,6 +606,9 @@ sudo ./zavetsec-harden-ubuntu.sh
 <span class="cm"># Enforce the baseline (profile auto-selected from the detected role)</span>
 sudo ./zavetsec-harden-ubuntu.sh <span class="p">--apply</span>
 
+<span class="cm"># Web server: keep 80 and 443 reachable</span>
+sudo ./zavetsec-harden-ubuntu.sh <span class="p">--apply --allow-ports</span> <span class="s">80,443</span>
+
 <span class="cm"># A specific profile / role</span>
 sudo ./zavetsec-harden-ubuntu.sh <span class="p">--apply --profile</span> <span class="s">server</span>
 sudo ./zavetsec-harden-ubuntu.sh <span class="p">--apply --role</span> <span class="s">container-host</span>
@@ -595,7 +624,52 @@ sudo ./zavetsec-harden-ubuntu.sh <span class="p">--audit --report-dir</span> <sp
 sudo bash /var/log/zavetsec-harden/&lt;timestamp&gt;/rollback.sh</pre>
 </section>
 
-<footer>ZAVETSEC · PRACTICAL SECURITY ENGINEERING · v1.5-ubuntu · self-contained, no external requests</footer>
+<!-- ============================== 12 ============================== -->
+<section>
+<h2><span class="num">12</span> 26.04 DESKTOPS — A SEPARATE SCRIPT</h2>
+<p>For 26.04 desktops use <code>zavetsec-harden-2604-desktop.sh</code> (v2.1, output in Russian). It is gentler than the
+main script and built not to break everyday desktop use.</p>
+<table>
+<tr><th>What</th><th>Main script</th><th>26.04 desktop</th></tr>
+<tr><td>Firewall</td><td>enabled on server and workstation</td><td>only with <code>--enable-firewall</code></td></tr>
+<tr><td>PermitRootLogin</td><td>no (after checking for another admin)</td><td>prohibit-password</td></tr>
+<tr><td>SSH tunnels</td><td>closed</td><td>allowed</td></tr>
+<tr><td>rp_filter</td><td>1 (strict)</td><td>2 (loose: doesn't break split-tunnel VPNs)</td></tr>
+<tr><td>noexec on /dev/shm</td><td>yes</td><td>no: breaks Chrome, Electron, some JVMs</td></tr>
+<tr><td>udf, hfs, hfsplus</td><td>blocked</td><td>available: DVDs, ISOs, macOS disks</td></tr>
+<tr><td>IP forwarding, printing, Bluetooth, USB</td><td>per profile</td><td>left alone</td></tr>
+<tr><td>Logs</td><td>stock auditd limits</td><td>persistent journald (2 GB, 90 days), auditd 10 × 64 MB, rotated</td></tr>
+<tr><td>cron.allow, faillock in PAM</td><td>yes / opt-in</td><td>not applied</td></tr>
+</table>
+<pre><span class="cm"># Preview</span>
+sudo ./zavetsec-harden-2604-desktop.sh
+<span class="cm"># Report only</span>
+sudo ./zavetsec-harden-2604-desktop.sh <span class="p">--audit</span>
+<span class="cm"># Enforce</span>
+sudo ./zavetsec-harden-2604-desktop.sh <span class="p">--apply</span>
+<span class="cm"># Enforce and enable ufw</span>
+sudo ./zavetsec-harden-2604-desktop.sh <span class="p">--apply --enable-firewall --allow-ports 80,443</span></pre>
+</section>
+
+<!-- ============================== 13 ============================== -->
+<section>
+<h2><span class="num">13</span> WHAT CHANGED SINCE v1.5</h2>
+<p>Found by running the full apply → reboot → rollback cycle on 20.04, 22.04, 24.04 and 26.04 virtual machines.</p>
+<table>
+<tr><th>Version</th><th>Before</th><th>Now</th></tr>
+<tr><td>1.6</td><td>SSH: <code>PasswordAuthentication yes</code> was forced</td><td>the password setting is left alone</td></tr>
+<tr><td>1.6</td><td>root login was closed even if nobody else could log in</td><td>another administrator is checked for first</td></tr>
+<tr><td>1.6</td><td>24.04: before the first connection SSH hardening was reverted while the audit showed 100%</td><td>SSH hardening applies; what cannot be checked is a FAIL</td></tr>
+<tr><td>1.6</td><td>servers and Docker hosts were detected as workstations, containers lost networking</td><td>the role depends on an installed desktop; forwarding in use is kept</td></tr>
+<tr><td>1.6</td><td>the firewall silently cut off web sites</td><td>affected services are listed, <code>--allow-ports</code> added</td></tr>
+<tr><td>1.6</td><td>rollback was incomplete</td><td><code>/etc</code> returns to its original state</td></tr>
+<tr><td>1.6</td><td><code>ZS_TUNE_*</code> from the environment were ignored</td><td>the environment wins over the profile</td></tr>
+<tr><td>1.6</td><td><code>ClientAliveCountMax 0</code> on server turned off dead-session cleanup</td><td>2</td></tr>
+<tr><td>1.6.1</td><td>26.04: sudo-rs rejected the sudo hardening file</td><td>a compatible version is written</td></tr>
+</table>
+</section>
+
+<footer>ZAVETSEC · PRACTICAL SECURITY ENGINEERING · v1.6.1-ubuntu · self-contained, no external requests</footer>
 </div>
 </body>
 </html>
