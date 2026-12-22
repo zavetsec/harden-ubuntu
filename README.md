@@ -12,7 +12,7 @@
 
 > **Ran v1.5 before?** Run 1.6.1 with `--apply`. Version 1.5 could switch SSH password logins back on and could close root login without checking for another administrator. [What changed](#changes-since-v15).
 
-Full reference: [English](zavetsec-harden-ubuntu-reference.html) · [Русский](zavetsec-harden-ubuntu-reference-ru.html) (download and open in a browser).
+Full reference: [English](zavetsec-harden-ubuntu-reference.html) · [Русский](zavetsec-harden-ubuntu-reference-ru.html) (download and open in a browser). The [browser policy and DNS log scripts](#other-scripts) have their own.
 
 **Highlights**
 
@@ -415,13 +415,36 @@ sudo ./zavetsec-harden-2604-desktop.sh --apply --enable-firewall --allow-ports 8
 
 ## Other scripts
 
-Standalone helpers in this repository. Each has its own `--dry-run` or help text in the header (in Russian); they are not part of the hardening script and were not covered by the VM test runs described above.
+Three standalone helpers. They are not part of the hardening script and can be used on their own. Their messages and `--help` are in Russian; the references below cover every option in English.
 
-| Script | What it does |
-|---|---|
-| `chrome-policy-deploy.sh` | Machine-wide Google Chrome security policies, uBlock Origin Lite for all users |
-| `firefox-policy-deploy.sh` | The same for Mozilla Firefox, with full uBlock Origin |
-| `dns-query-log-deploy.sh` | Logs every domain name the machine resolves to a root-only file via `dnsmasq`. This records users' browsing: make sure you are allowed to, and tell them |
+| Script | What it does | Reference |
+|---|---|---|
+| `chrome-policy-deploy.sh` 1.1 | Google Chrome security policies for all users, uBlock Origin Lite preinstalled | [English](docs/chrome-policy-deploy-reference.html) · [Русский](docs/chrome-policy-deploy-reference-ru.html) |
+| `firefox-policy-deploy.sh` 1.1 | The same for Mozilla Firefox, with full uBlock Origin | [English](docs/firefox-policy-deploy-reference.html) · [Русский](docs/firefox-policy-deploy-reference-ru.html) |
+| `dns-query-log-deploy.sh` 3.0 | Records every domain name the machine looks up in a root-only file. This is a browsing log: make sure you are allowed to keep it, and tell your users | [English](docs/dns-query-log-deploy-reference.html) · [Русский](docs/dns-query-log-deploy-reference-ru.html) |
+
+```bash
+chmod +x chrome-policy-deploy.sh firefox-policy-deploy.sh dns-query-log-deploy.sh
+sudo ./chrome-policy-deploy.sh --dry-run     # preview; without --dry-run these three apply at once
+sudo ./chrome-policy-deploy.sh
+sudo ./chrome-policy-deploy.sh --remove      # undo; the other two work the same way
+```
+
+> **Unlike the main script, these apply changes by default.** Use `--dry-run` first.
+
+**Before you run them**
+
+- The browser policies are strict: DevTools, private windows and extensions outside the list are closed. Firefox *removes* unlisted extensions from user profiles, and they do not come back on `--remove`.
+- Firefox will not open sites with a self-signed certificate unless you pass `--allow-cert-exceptions`.
+- A browser with DNS over HTTPS stays out of the DNS log. Run both browser scripts with `--doh off` if you need it there.
+
+**If you used the earlier versions, run the new ones**
+
+- `dns-query-log-deploy.sh` 2.0 stopped logging after the first nightly rotation, and a network change could leave the machine without DNS. Version 3.0 on 24.04 and newer does not touch DNS settings at all.
+- `chrome-policy-deploy.sh` 1.0 with `--doh secure` left Chrome without name resolution. Guest mode bypassed the history lock, and snap Chromium did not see the policies.
+- `firefox-policy-deploy.sh` 1.0 removed language packs, so a localised interface could turn English. `--with-bitwarden`, `--allow-ext` and `--doh off` did not work.
+
+**Tested** on real VMs: the DNS script on 22.04, 24.04 and 26.04 (apply, rotation, reboot, rollback), the browser scripts on 26.04 with Chrome 159 and Firefox 162 and 153 ESR. **Not tested:** downloading extensions from the stores, and the snap builds of Firefox and Chromium.
 
 ---
 

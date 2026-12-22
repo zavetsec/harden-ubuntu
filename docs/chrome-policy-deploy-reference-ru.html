@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>chrome-policy-deploy v1.1 — полное описание</title>
+<style>
+/* self-contained: никаких внешних запросов. Фирменные шрифты применяются,
+   если установлены локально, иначе системные фолбэки. */
+:root{
+  --bg:#0a0d10; --panel:#0d1117; --panel2:#11161d; --line:#1d2733;
+  --txt:#c9d4de; --dim:#7d8b99; --grn:#00ff88; --grn2:#00cc6a;
+  --yel:#ffcc44; --red:#ff5566; --blu:#4db8ff; --pur:#c792ea;
+  --mono:'JetBrains Mono',ui-monospace,'Cascadia Mono',Consolas,Menlo,monospace;
+  --disp:'Rajdhani','Bahnschrift','Arial Narrow',sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:var(--mono);
+  font-size:14px;line-height:1.65;position:relative;overflow-x:hidden}
+/* scanline overlay */
+body::before{content:'';position:fixed;inset:0;pointer-events:none;z-index:999;
+  background:repeating-linear-gradient(0deg,transparent 0 2px,rgba(0,0,0,.12) 2px 4px)}
+/* radial glow */
+body::after{content:'';position:fixed;top:-30vh;left:50%;transform:translateX(-50%);
+  width:120vw;height:80vh;pointer-events:none;z-index:0;
+  background:radial-gradient(ellipse at center,rgba(0,255,136,.06),transparent 60%)}
+.wrap{max-width:1060px;margin:0 auto;padding:36px 26px 80px;position:relative;z-index:1}
+
+h1,h2,h3{font-family:var(--disp);letter-spacing:.05em;line-height:1.2}
+h1{font-size:34px;color:#fff;margin:8px 0 4px}
+h2{font-size:23px;color:var(--grn);margin:0 0 14px;display:flex;align-items:center;gap:14px}
+h3{font-size:17px;color:#e8eef4;margin:22px 0 8px}
+a{color:var(--grn2);text-decoration:none}
+code{font-family:var(--mono);background:#0f1722;border:1px solid var(--line);
+  padding:1px 6px;border-radius:4px;color:#9be8c0;font-size:.92em;white-space:nowrap}
+strong{color:#e8eef4}
+
+/* header */
+.hdr{border:1px solid var(--grn2);border-radius:10px;padding:26px 30px;
+  background:linear-gradient(180deg,#0d1510,#0d1117 70%);position:relative;overflow:hidden}
+.hdr .brand{font-family:var(--disp);letter-spacing:.22em;color:var(--grn2);font-size:13px}
+.hdr .ver{display:inline-block;margin-left:10px;border:1px solid var(--grn2);border-radius:4px;
+  padding:1px 8px;color:var(--grn);font-size:12px;letter-spacing:.08em}
+.hdr p.sub{color:var(--dim);margin:8px 0 0;max-width:760px}
+.status{display:flex;gap:26px;margin-top:18px;flex-wrap:wrap}
+.status .it{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:12px;letter-spacing:.06em}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--grn);box-shadow:0 0 8px var(--grn);
+  animation:pulse 1.8s infinite}
+.dot.y{background:var(--yel);box-shadow:0 0 8px var(--yel);animation-delay:.4s}
+.dot.b{background:var(--blu);box-shadow:0 0 8px var(--blu);animation-delay:.9s}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.dot{animation:none}}
+
+/* sections */
+section{margin-top:44px}
+.num{font-family:var(--disp);font-size:15px;color:var(--bg);background:var(--grn);
+  border-radius:4px;padding:1px 9px;letter-spacing:.05em}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px 22px;margin:12px 0}
+
+/* matrix tables */
+table{width:100%;border-collapse:collapse;margin:12px 0;background:var(--panel);
+  border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:13px}
+th{font-family:var(--disp);letter-spacing:.08em;text-align:left;color:var(--grn);
+  background:#0f1520;padding:9px 12px;border-bottom:1px solid var(--grn2);font-size:13px}
+td{padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:none}
+tr:hover td{background:#101823}
+td.c,th.c{text-align:center}
+.on{color:var(--grn)} .off{color:var(--dim)} .kept{color:var(--blu)}
+
+/* badges */
+.tag{display:inline-block;font-size:11px;font-family:var(--disp);letter-spacing:.09em;
+  border-radius:3px;padding:1px 7px;margin-right:4px;vertical-align:1px}
+.t-high{background:#2a1216;color:var(--red);border:1px solid #5c2430}
+.t-med{background:#2a2312;color:var(--yel);border:1px solid #5c5024}
+.t-low{background:#122a1c;color:var(--grn);border:1px solid #245c3a}
+.t-opt{background:#12202a;color:var(--blu);border:1px solid #24455c}
+.t-pass{background:#122a1c;color:var(--grn);border:1px solid #245c3a}
+.t-fail{background:#2a1216;color:var(--red);border:1px solid #5c2430}
+.t-warn{background:#2a2312;color:var(--yel);border:1px solid #5c5024}
+.t-skip{background:#1a1f26;color:var(--dim);border:1px solid #2a3542}
+
+/* code blocks */
+pre{background:#0c1219;border:1px solid var(--line);border-left:3px solid var(--grn2);
+  border-radius:6px;padding:14px 18px;overflow-x:auto;font-size:13px;line-height:1.6}
+pre .cm{color:#5d6b79} pre .k{color:var(--grn)} pre .p{color:var(--blu)} pre .s{color:var(--yel)}
+
+/* alert boxes */
+.alert{border:1px solid #5c2430;border-left:4px solid var(--red);background:#160d10;
+  border-radius:6px;padding:14px 18px;margin:14px 0}
+.alert h4{margin:0 0 6px;font-family:var(--disp);color:var(--red);letter-spacing:.06em;font-size:15px}
+.note{border:1px solid #24455c;border-left:4px solid var(--blu);background:#0d1218;
+  border-radius:6px;padding:14px 18px;margin:14px 0}
+.note h4{margin:0 0 6px;font-family:var(--disp);color:var(--blu);letter-spacing:.06em;font-size:15px}
+.ok{border:1px solid #245c3a;border-left:4px solid var(--grn);background:#0d1510;
+  border-radius:6px;padding:14px 18px;margin:14px 0}
+.ok h4{margin:0 0 6px;font-family:var(--disp);color:var(--grn);letter-spacing:.06em;font-size:15px}
+
+ul{padding-left:22px;margin:8px 0}
+li{margin:5px 0}
+.flow{color:var(--grn2);white-space:pre;font-size:13px;line-height:1.5}
+.mod{border:1px solid var(--line);border-radius:8px;margin:14px 0;overflow:hidden}
+.mod .mh{display:flex;align-items:center;gap:12px;background:#0f1520;
+  padding:10px 16px;border-bottom:1px solid var(--line)}
+.mod .mh .mn{font-family:var(--disp);color:var(--grn);font-size:16px;letter-spacing:.08em}
+.mod .mh .mk{color:var(--dim);font-size:12px}
+.mod .mb{padding:14px 18px}
+footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-spacing:.06em}
+@media (max-width:760px){table,.flow{display:block;overflow-x:auto}td code{white-space:normal;overflow-wrap:anywhere}}
+@media (max-width:760px){code{white-space:normal;overflow-wrap:anywhere}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="hdr">
+  <div class="brand">ZAVETSEC // DEFENSIVE TOOLING</div>
+  <h1>chrome-policy-deploy <span class="ver">v1.1</span></h1>
+  <p class="sub">Единые политики безопасности Google Chrome для всех пользователей машины с Ubuntu. Файл политик лежит в <code>/etc</code>, принадлежит root, и отключить его из браузера нельзя.</p>
+  <p class="sub"><a href="chrome-policy-deploy-reference.html">English version</a> · <a href="../zavetsec-harden-ubuntu-reference-ru.html">Описание основного скрипта</a></p>
+  <div class="status">
+    <div class="it"><span class="dot"></span>ЕСТЬ --dry-run</div>
+    <div class="it"><span class="dot y"></span>БЭКАП + ОТКАТ</div>
+    <div class="it"><span class="dot b"></span>ПРОВЕРЕНО НА CHROME 159</div>
+  </div>
+</div>
+
+<div class="alert"><h4>СТАВИЛИ v1.0? ЗАПУСТИТЕ 1.1</h4>
+В 1.0 режим <code>--doh secure</code> оставлял браузер без интернета, гостевой режим обходил замок на историю, а политики для Chromium из snap не действовали. Подробности — в разделе 10.</div>
+
+<section>
+<h2><span class="num">01</span> ЧТО ДЕЛАЕТ</h2>
+<div class="panel">
+<p>Скрипт пишет один файл — <code>/etc/opt/chrome/policies/managed/10-zavetsec-baseline.json</code>. Chrome читает его при запуске и применяет ко всем пользователям. Сам браузер скрипт не меняет и профили пользователей не трогает.</p>
+<p>Подходит для рабочих мест, общих терминалов и VDI. Для личного ноутбука или машины веб-разработчика набор по умолчанию слишком строгий: закрыты DevTools, инкогнито и установка расширений.</p>
+</div>
+</section>
+
+<section>
+<h2><span class="num">02</span> БЫСТРЫЙ СТАРТ</h2>
+<pre>curl -fsSLO https://raw.githubusercontent.com/zavetsec/harden-ubuntu/main/chrome-policy-deploy.sh
+chmod +x chrome-policy-deploy.sh
+sudo ./chrome-policy-deploy.sh --dry-run<span class="cm">    # показать будущий файл, ничего не менять</span>
+sudo ./chrome-policy-deploy.sh<span class="cm">              # применить</span>
+./chrome-policy-deploy.sh --show<span class="cm">            # что записано сейчас (root не нужен)</span>
+sudo ./chrome-policy-deploy.sh --remove<span class="cm">     # снять политики</span></pre>
+<p>После применения полностью закройте и снова откройте Chrome. Затем откройте <code>chrome://policy</code>: у политик должен быть статус OK. Две политики <code>Autofill*</code> помечены как устаревшие, но работают.</p>
+</section>
+
+<section>
+<h2><span class="num">03</span> ЧТО ИЗМЕНИТСЯ ДЛЯ ПОЛЬЗОВАТЕЛЯ</h2>
+<div class="alert"><h4>ПРОЧИТАЙТЕ ДО ЗАПУСКА</h4>
+Эти настройки люди заметят сразу. Все, кроме перезапуска, можно смягчить.</div>
+<table>
+<tr><th>Что</th><th>Как это выглядит</th><th>Как смягчить</th></tr>
+<tr><td>Расширения</td><td>Ставить можно только из списка. Уже установленные расширения не из списка Chrome отключает</td><td><code>--allow-ext ID</code>, <code>--force-ext ID</code></td></tr>
+<tr><td>DevTools</td><td>F12, просмотр кода страницы, <code>chrome://flags</code>, <code>chrome://inspect</code> и удалённая отладка закрыты. Selenium и Playwright с этим Chrome работать не будут</td><td><code>--allow-devtools</code></td></tr>
+<tr><td>Сайты без HTTPS</td><td>Перед каждым http-сайтом появляется предупреждение, его можно пройти кнопкой «Перейти на сайт»</td><td><code>--http-allow HOST</code></td></tr>
+<tr><td>Инкогнито и гость</td><td>Оба режима отключены: в них история не пишется</td><td><code>--no-block-incognito</code></td></tr>
+<tr><td>Удаление истории</td><td>Историю нельзя удалить из интерфейса</td><td><code>--no-lock-history</code></td></tr>
+<tr><td>Геолокация, уведомления, датчики, USB, Bluetooth, порты, файлы</td><td>Сайты не могут запросить доступ. Веб-приложения, которые прошивают устройства или открывают локальные файлы, не заработают</td><td>Удалить строку <code>Default*Setting</code> из файла</td></tr>
+<tr><td>Автозаполнение адресов и карт</td><td>Отключено</td><td>Удалить строку <code>Autofill*</code> из файла</td></tr>
+<tr><td>Обновления</td><td>После обновления Chrome просит перезапуск и через 24 часа перезапускается сам</td><td>—</td></tr>
+</table>
+<div class="note"><h4>ПРАВКИ ВРУЧНУЮ</h4>
+Повторный запуск скрипта перезаписывает файл. Свои политики держите в отдельном файле рядом: Chrome читает все <code>*.json</code> из каталога <code>managed</code>.</div>
+</section>
+
+<section>
+<h2><span class="num">04</span> ВСЕ ПОЛИТИКИ ПО УМОЛЧАНИЮ</h2>
+<table>
+<tr><th>Политика</th><th>Значение</th><th>Зачем</th></tr>
+<tr><td><code>SafeBrowsingProtectionLevel</code></td><td>2</td><td>Усиленная защита. Цена: адреса страниц и часть загрузок проверяются на серверах Google</td></tr>
+<tr><td><code>DownloadRestrictions</code></td><td>1</td><td>Блокирует загрузки, которые Chrome считает вредоносными</td></tr>
+<tr><td><code>HttpsOnlyMode</code></td><td>force_enabled</td><td>Предупреждение перед сайтом без HTTPS</td></tr>
+<tr><td><code>DefaultInsecureContentSetting</code></td><td>2</td><td>На https-страницы не подгружается http-содержимое</td></tr>
+<tr><td><code>DnsOverHttpsMode</code></td><td>automatic</td><td>См. раздел 6</td></tr>
+<tr><td><code>ExtensionInstallBlocklist</code></td><td>*</td><td>Запрет всех расширений, кроме списка</td></tr>
+<tr><td><code>ExtensionInstallForcelist</code></td><td>uBlock Origin Lite</td><td>Блокировщик рекламы и вредоносных доменов ставится всем</td></tr>
+<tr><td><code>BlockExternalExtensions</code></td><td>true</td><td>Программы на машине не могут подсунуть расширение</td></tr>
+<tr><td><code>DeveloperToolsAvailability</code></td><td>2</td><td>DevTools запрещены</td></tr>
+<tr><td><code>URLBlocklist</code></td><td><code>view-source:*</code>, <code>devtools://*</code>, <code>chrome://flags</code>, <code>chrome://inspect</code>, <code>chrome://net-export</code></td><td>Закрывает обходы запрета DevTools и смену экспериментальных настроек</td></tr>
+<tr><td><code>IncognitoModeAvailability</code>, <code>BrowserGuestModeEnabled</code></td><td>1, false</td><td>Нет режимов без истории</td></tr>
+<tr><td><code>AllowDeletingBrowserHistory</code></td><td>false</td><td>История не удаляется из интерфейса</td></tr>
+<tr><td><code>BrowserSignin</code>, <code>SyncTypesListDisabled</code></td><td>1, список</td><td>Вход разрешён, синхронизация сужена. См. раздел 7</td></tr>
+<tr><td><code>Default*Setting</code></td><td>2</td><td>Геолокация, уведомления, датчики, Bluetooth, USB, последовательный порт, доступ к файлам</td></tr>
+<tr><td><code>AutofillAddressEnabled</code>, <code>AutofillCreditCardEnabled</code></td><td>false</td><td>Адреса и карты не сохраняются</td></tr>
+<tr><td><code>SearchSuggestEnabled</code>, <code>MetricsReportingEnabled</code></td><td>false</td><td>Набранный текст и статистика не уходят поставщику</td></tr>
+<tr><td><code>BackgroundModeEnabled</code></td><td>false</td><td>Chrome не остаётся работать после закрытия окна</td></tr>
+<tr><td><code>RemoteAccessHostFirewallTraversal</code></td><td>false</td><td>Ограничивает удалённый доступ через Chrome Remote Desktop</td></tr>
+<tr><td><code>ComponentUpdatesEnabled</code></td><td>true</td><td>Компоненты браузера обновляются</td></tr>
+<tr><td><code>RelaunchNotification</code>, <code>RelaunchNotificationPeriod</code></td><td>2, 24 часа</td><td>Обязательный перезапуск после обновления</td></tr>
+</table>
+</section>
+
+<section>
+<h2><span class="num">05</span> КЛЮЧИ</h2>
+<table>
+<tr><th>Ключ</th><th>Действие</th></tr>
+<tr><td><code>--dry-run</code></td><td>Показать файл и план, ничего не менять</td></tr>
+<tr><td><code>--show</code>, <code>--remove</code></td><td>Показать записанное, снять политики</td></tr>
+<tr><td><code>--allow-ext ID</code></td><td>Разрешить пользователям ставить расширение. Можно указать несколько раз</td></tr>
+<tr><td><code>--force-ext ID</code></td><td>Поставить расширение всем, удалить его нельзя</td></tr>
+<tr><td><code>--no-ublock</code></td><td>Не ставить uBlock Origin Lite</td></tr>
+<tr><td><code>--with-bitwarden</code></td><td>Поставить всем расширение Bitwarden</td></tr>
+<tr><td><code>--http-allow HOST</code></td><td>Открывать сайт без HTTPS без предупреждения: <code>intranet.local</code> или <code>[*.]corp.local</code></td></tr>
+<tr><td><code>--webrtc proxy</code></td><td>WebRTC только через прокси, локальные адреса сайтам не отдаются</td></tr>
+<tr><td><code>--doh off|automatic|secure</code></td><td>Режим DNS поверх HTTPS</td></tr>
+<tr><td><code>--doh-url URL</code></td><td>Адрес DoH-сервера. Для <code>secure</code> обязателен</td></tr>
+<tr><td><code>--strict</code></td><td>Отключить менеджер паролей и вход в аккаунт Google</td></tr>
+<tr><td><code>--block-passwords</code>, <code>--no-profile-signin</code></td><td>То же по отдельности</td></tr>
+<tr><td><code>--no-lock-history</code>, <code>--no-block-incognito</code>, <code>--allow-devtools</code></td><td>Снять отдельный запрет</td></tr>
+<tr><td><code>--with-chromium</code></td><td>Записать те же политики для Chromium: snap и обычной сборки</td></tr>
+<tr><td><code>--install-chrome</code></td><td>Подключить репозиторий Google и установить Chrome (только amd64)</td></tr>
+</table>
+</section>
+
+<section>
+<h2><span class="num">06</span> DNS ПОВЕРХ HTTPS</h2>
+<ul>
+<li><strong>automatic</strong> (по умолчанию). Chrome переходит на DoH, если узнаёт в системных настройках провайдера, который его поддерживает. Иначе остаётся обычный DNS.</li>
+<li><strong>secure</strong>. Только указанный DoH-сервер, без отката. Внутренние имена, которых он не знает, не откроются. Без <code>--doh-url</code> скрипт этот режим не примет: на Chrome 159 с ним не открывался ни один сайт.</li>
+<li><strong>off</strong>. Chrome спрашивает DNS у системы. Нужен, если домены записывает <a href="dns-query-log-deploy-reference-ru.html">dns-query-log-deploy.sh</a>.</li>
+</ul>
+</section>
+
+<section>
+<h2><span class="num">07</span> ПАРОЛИ И АККАУНТ GOOGLE</h2>
+<p>По умолчанию менеджер паролей работает и вход в аккаунт Google разрешён: без входа не действуют passkey из Google Password Manager. Синхронизация закладок, истории, вкладок и расширений отключена.</p>
+<p>Личный аккаунт на рабочей машине всё равно ослабляет изоляцию. Если passkey не нужны, используйте <code>--strict</code>: он закрывает и вход, и сохранение паролей.</p>
+</section>
+
+<section>
+<h2><span class="num">08</span> ОТ ЧЕГО ЭТО НЕ ЗАЩИЩАЕТ</h2>
+<ul>
+<li>Пользователь может удалить файл истории или весь профиль в своём домашнем каталоге. Политика закрывает только кнопки в браузере.</li>
+<li>Пользователь может запустить другой браузер, например скачанный архив Firefox. Политики действуют только на Chrome и, с ключом, на Chromium.</li>
+<li>Пользователь с правами root снимет политики.</li>
+<li>WebRTC в Chrome нельзя отключить полностью, только ограничить прокси.</li>
+<li>Пароль, введённый на странице, виден этой странице и разрешённым расширениям.</li>
+</ul>
+</section>
+
+<section>
+<h2><span class="num">09</span> ФАЙЛЫ И ОТКАТ</h2>
+<table>
+<tr><th>Путь</th><th>Что это</th></tr>
+<tr><td><code>/etc/opt/chrome/policies/managed/10-zavetsec-baseline.json</code></td><td>Политики Google Chrome</td></tr>
+<tr><td><code>/etc/chromium-browser/policies/managed/…</code></td><td>Chromium из snap, с ключом <code>--with-chromium</code></td></tr>
+<tr><td><code>/etc/chromium/policies/managed/…</code></td><td>Другие сборки Chromium, с ключом <code>--with-chromium</code></td></tr>
+<tr><td><code>/var/backups/chrome-policy/&lt;время&gt;/rollback.sh</code></td><td>Откат одного запуска</td></tr>
+</table>
+<p><code>rollback.sh</code> возвращает файл, который был до этого запуска. <code>--remove</code> убирает политики совсем. Оба удаляют пустые каталоги, которые создал скрипт, и не трогают чужие файлы.</p>
+<p>Chrome, установленный ключом <code>--install-chrome</code>, при откате остаётся: удалите его через <code>apt</code>.</p>
+</section>
+
+<section>
+<h2><span class="num">10</span> ЧТО ПРОВЕРЕНО И ЧТО ИЗМЕНИЛОСЬ</h2>
+<div class="ok"><h4>ПРОВЕРЕНО</h4>
+Ubuntu 26.04 в виртуальной машине, Chrome for Testing 159: статусы в <code>chrome://policy</code>, запрет DevTools и удалённой отладки, запрет служебных страниц, инкогнито и гостя, установки постороннего расширения, предупреждение о http и список исключений, WebRTC, все режимы DoH, повторный запуск, откат и снятие.</div>
+<div class="note"><h4>НЕ ПРОВЕРЕНО</h4>
+Установка uBlock Origin Lite и Bitwarden из магазина, <code>--install-chrome</code> и Chromium из snap: в тестовой среде не было доступа к серверам Google и snap. Путь для snap взят из документации Chromium. Вход в аккаунт, синхронизация и отключение уже установленных расширений тоже не проверялись.</div>
+<table>
+<tr><th>Было в 1.0</th><th>Стало в 1.1</th></tr>
+<tr><td><code>--doh secure</code> без адреса сервера: ни один сайт не открывался</td><td>Требуется <code>--doh-url</code></td></tr>
+<tr><td>Гостевой режим оставался открыт и обходил запрет инкогнито</td><td>Закрывается вместе с инкогнито</td></tr>
+<tr><td><code>--with-chromium</code> писал файл туда, где Chromium из snap его не читает</td><td>Записываются оба пути</td></tr>
+<tr><td><code>chrome://flags</code> и <code>chrome://inspect</code> были доступны</td><td>Закрыты</td></tr>
+<tr><td>Политики <code>SSLVersionMin</code> и <code>WebRtcIPHandlingPolicy</code> Chrome не знает</td><td>Удалены. TLS ниже 1.2 Chrome не поддерживает и сам</td></tr>
+<tr><td>Неверный ID расширения давал только предупреждение</td><td>Скрипт останавливается до записи</td></tr>
+<tr><td><code>--no-ublock</code> всё равно разрешал и закреплял uBlock</td><td>Не упоминает его</td></tr>
+<tr><td>—</td><td>Новые ключи <code>--http-allow</code> и <code>--doh-url</code></td></tr>
+</table>
+</section>
+
+<footer>ZAVETSEC · PRACTICAL SECURITY ENGINEERING · chrome-policy-deploy v1.1 · self-contained, no external requests</footer>
+</div>
+</body>
+</html>

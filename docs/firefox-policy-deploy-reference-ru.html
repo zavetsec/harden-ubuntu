@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>firefox-policy-deploy v1.1 — полное описание</title>
+<style>
+/* self-contained: никаких внешних запросов. Фирменные шрифты применяются,
+   если установлены локально, иначе системные фолбэки. */
+:root{
+  --bg:#0a0d10; --panel:#0d1117; --panel2:#11161d; --line:#1d2733;
+  --txt:#c9d4de; --dim:#7d8b99; --grn:#00ff88; --grn2:#00cc6a;
+  --yel:#ffcc44; --red:#ff5566; --blu:#4db8ff; --pur:#c792ea;
+  --mono:'JetBrains Mono',ui-monospace,'Cascadia Mono',Consolas,Menlo,monospace;
+  --disp:'Rajdhani','Bahnschrift','Arial Narrow',sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:var(--mono);
+  font-size:14px;line-height:1.65;position:relative;overflow-x:hidden}
+/* scanline overlay */
+body::before{content:'';position:fixed;inset:0;pointer-events:none;z-index:999;
+  background:repeating-linear-gradient(0deg,transparent 0 2px,rgba(0,0,0,.12) 2px 4px)}
+/* radial glow */
+body::after{content:'';position:fixed;top:-30vh;left:50%;transform:translateX(-50%);
+  width:120vw;height:80vh;pointer-events:none;z-index:0;
+  background:radial-gradient(ellipse at center,rgba(0,255,136,.06),transparent 60%)}
+.wrap{max-width:1060px;margin:0 auto;padding:36px 26px 80px;position:relative;z-index:1}
+
+h1,h2,h3{font-family:var(--disp);letter-spacing:.05em;line-height:1.2}
+h1{font-size:34px;color:#fff;margin:8px 0 4px}
+h2{font-size:23px;color:var(--grn);margin:0 0 14px;display:flex;align-items:center;gap:14px}
+h3{font-size:17px;color:#e8eef4;margin:22px 0 8px}
+a{color:var(--grn2);text-decoration:none}
+code{font-family:var(--mono);background:#0f1722;border:1px solid var(--line);
+  padding:1px 6px;border-radius:4px;color:#9be8c0;font-size:.92em;white-space:nowrap}
+strong{color:#e8eef4}
+
+/* header */
+.hdr{border:1px solid var(--grn2);border-radius:10px;padding:26px 30px;
+  background:linear-gradient(180deg,#0d1510,#0d1117 70%);position:relative;overflow:hidden}
+.hdr .brand{font-family:var(--disp);letter-spacing:.22em;color:var(--grn2);font-size:13px}
+.hdr .ver{display:inline-block;margin-left:10px;border:1px solid var(--grn2);border-radius:4px;
+  padding:1px 8px;color:var(--grn);font-size:12px;letter-spacing:.08em}
+.hdr p.sub{color:var(--dim);margin:8px 0 0;max-width:760px}
+.status{display:flex;gap:26px;margin-top:18px;flex-wrap:wrap}
+.status .it{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:12px;letter-spacing:.06em}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--grn);box-shadow:0 0 8px var(--grn);
+  animation:pulse 1.8s infinite}
+.dot.y{background:var(--yel);box-shadow:0 0 8px var(--yel);animation-delay:.4s}
+.dot.b{background:var(--blu);box-shadow:0 0 8px var(--blu);animation-delay:.9s}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.dot{animation:none}}
+
+/* sections */
+section{margin-top:44px}
+.num{font-family:var(--disp);font-size:15px;color:var(--bg);background:var(--grn);
+  border-radius:4px;padding:1px 9px;letter-spacing:.05em}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px 22px;margin:12px 0}
+
+/* matrix tables */
+table{width:100%;border-collapse:collapse;margin:12px 0;background:var(--panel);
+  border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:13px}
+th{font-family:var(--disp);letter-spacing:.08em;text-align:left;color:var(--grn);
+  background:#0f1520;padding:9px 12px;border-bottom:1px solid var(--grn2);font-size:13px}
+td{padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:none}
+tr:hover td{background:#101823}
+td.c,th.c{text-align:center}
+.on{color:var(--grn)} .off{color:var(--dim)} .kept{color:var(--blu)}
+
+/* badges */
+.tag{display:inline-block;font-size:11px;font-family:var(--disp);letter-spacing:.09em;
+  border-radius:3px;padding:1px 7px;margin-right:4px;vertical-align:1px}
+.t-high{background:#2a1216;color:var(--red);border:1px solid #5c2430}
+.t-med{background:#2a2312;color:var(--yel);border:1px solid #5c5024}
+.t-low{background:#122a1c;color:var(--grn);border:1px solid #245c3a}
+.t-opt{background:#12202a;color:var(--blu);border:1px solid #24455c}
+.t-pass{background:#122a1c;color:var(--grn);border:1px solid #245c3a}
+.t-fail{background:#2a1216;color:var(--red);border:1px solid #5c2430}
+.t-warn{background:#2a2312;color:var(--yel);border:1px solid #5c5024}
+.t-skip{background:#1a1f26;color:var(--dim);border:1px solid #2a3542}
+
+/* code blocks */
+pre{background:#0c1219;border:1px solid var(--line);border-left:3px solid var(--grn2);
+  border-radius:6px;padding:14px 18px;overflow-x:auto;font-size:13px;line-height:1.6}
+pre .cm{color:#5d6b79} pre .k{color:var(--grn)} pre .p{color:var(--blu)} pre .s{color:var(--yel)}
+
+/* alert boxes */
+.alert{border:1px solid #5c2430;border-left:4px solid var(--red);background:#160d10;
+  border-radius:6px;padding:14px 18px;margin:14px 0}
+.alert h4{margin:0 0 6px;font-family:var(--disp);color:var(--red);letter-spacing:.06em;font-size:15px}
+.note{border:1px solid #24455c;border-left:4px solid var(--blu);background:#0d1218;
+  border-radius:6px;padding:14px 18px;margin:14px 0}
+.note h4{margin:0 0 6px;font-family:var(--disp);color:var(--blu);letter-spacing:.06em;font-size:15px}
+.ok{border:1px solid #245c3a;border-left:4px solid var(--grn);background:#0d1510;
+  border-radius:6px;padding:14px 18px;margin:14px 0}
+.ok h4{margin:0 0 6px;font-family:var(--disp);color:var(--grn);letter-spacing:.06em;font-size:15px}
+
+ul{padding-left:22px;margin:8px 0}
+li{margin:5px 0}
+.flow{color:var(--grn2);white-space:pre;font-size:13px;line-height:1.5}
+.mod{border:1px solid var(--line);border-radius:8px;margin:14px 0;overflow:hidden}
+.mod .mh{display:flex;align-items:center;gap:12px;background:#0f1520;
+  padding:10px 16px;border-bottom:1px solid var(--line)}
+.mod .mh .mn{font-family:var(--disp);color:var(--grn);font-size:16px;letter-spacing:.08em}
+.mod .mh .mk{color:var(--dim);font-size:12px}
+.mod .mb{padding:14px 18px}
+footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-spacing:.06em}
+@media (max-width:760px){table,.flow{display:block;overflow-x:auto}td code{white-space:normal;overflow-wrap:anywhere}}
+@media (max-width:760px){code{white-space:normal;overflow-wrap:anywhere}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="hdr">
+  <div class="brand">ZAVETSEC // DEFENSIVE TOOLING</div>
+  <h1>firefox-policy-deploy <span class="ver">v1.1</span></h1>
+  <p class="sub">Единые политики безопасности Mozilla Firefox для всех пользователей машины с Ubuntu. Аналог скрипта для Chrome с поправкой на то, что умеет Firefox.</p>
+  <p class="sub"><a href="firefox-policy-deploy-reference.html">English version</a> · <a href="../zavetsec-harden-ubuntu-reference-ru.html">Описание основного скрипта</a></p>
+  <div class="status">
+    <div class="it"><span class="dot"></span>ЕСТЬ --dry-run</div>
+    <div class="it"><span class="dot y"></span>БЭКАП + ОТКАТ</div>
+    <div class="it"><span class="dot b"></span>ПРОВЕРЕНО НА 162 И 153 ESR</div>
+  </div>
+</div>
+
+<div class="alert"><h4>СТАВИЛИ v1.0? ЗАПУСТИТЕ 1.1</h4>
+Версия 1.0 удаляла у пользователей языковые пакеты, и русский интерфейс мог стать английским. Bitwarden с ключом <code>--with-bitwarden</code> не ставился, а <code>--doh off</code> не выключал DoH. После обновления скрипта языковой пакет нужно поставить заново.</div>
+
+<section>
+<h2><span class="num">01</span> ЧТО ДЕЛАЕТ</h2>
+<div class="panel">
+<p>Скрипт пишет файл <code>/etc/firefox/policies/policies.json</code>. Его читают Firefox из snap, из deb-пакета Mozilla и из архива. Firefox из Flatpak этот каталог не видит, скрипт об этом предупредит.</p>
+<p>Настройки прокси скрипт не меняет никогда: перед записью он проверяет, что в файле нет ни политики <code>Proxy</code>, ни параметров <code>network.proxy.*</code>.</p>
+</div>
+</section>
+
+<section>
+<h2><span class="num">02</span> БЫСТРЫЙ СТАРТ</h2>
+<pre>curl -fsSLO https://raw.githubusercontent.com/zavetsec/harden-ubuntu/main/firefox-policy-deploy.sh
+chmod +x firefox-policy-deploy.sh
+sudo ./firefox-policy-deploy.sh --dry-run<span class="cm">    # показать будущий файл, ничего не менять</span>
+sudo ./firefox-policy-deploy.sh<span class="cm">              # применить</span>
+./firefox-policy-deploy.sh --show<span class="cm">            # что записано сейчас (root не нужен)</span>
+sudo ./firefox-policy-deploy.sh --remove<span class="cm">     # снять политики</span></pre>
+<p>После применения перезапустите Firefox и откройте <code>about:policies</code>. На вкладке «Ошибки» должно быть пусто.</p>
+</section>
+
+<section>
+<h2><span class="num">03</span> ЧТО ИЗМЕНИТСЯ ДЛЯ ПОЛЬЗОВАТЕЛЯ</h2>
+<div class="alert"><h4>РАСШИРЕНИЯ УДАЛЯЮТСЯ</h4>
+Firefox при первом запуске <strong>удаляет</strong> у пользователей расширения и темы, которых нет в списке, и после снятия политик они сами не возвращаются. Узнайте заранее, что нужно людям, и добавьте это через <code>--allow-ext</code>. Языковые пакеты и словари остаются.</div>
+<table>
+<tr><th>Что</th><th>Как это выглядит</th><th>Как смягчить</th></tr>
+<tr><td>Расширения</td><td>Ставить можно только из списка</td><td><code>--allow-ext ID</code>, <code>--force-ext ID=URL</code></td></tr>
+<tr><td>Сертификаты</td><td>Сайт с самоподписанным или просроченным сертификатом не открыть совсем. Это касается роутеров, гипервизоров и внутренних панелей</td><td><code>--allow-cert-exceptions</code></td></tr>
+<tr><td>Сайты без HTTPS</td><td>Перед http-сайтом появляется страница с предупреждением</td><td><code>--http-allow HOST</code></td></tr>
+<tr><td>Пароли</td><td>Встроенный менеджер паролей выключен. В скрипте для Chrome он по умолчанию работает</td><td><code>--allow-passwords</code></td></tr>
+<tr><td>Инструменты разработчика</td><td>Закрыты вместе с <code>about:config</code> и <code>about:profiles</code>. Selenium с этим Firefox работать не будет. Просмотр кода страницы остаётся</td><td><code>--allow-devtools</code></td></tr>
+<tr><td>Приватный режим</td><td>Отключён</td><td><code>--no-block-private</code></td></tr>
+<tr><td>История</td><td>Нельзя отключить её ведение или включить очистку при выходе. Разовая очистка через меню остаётся: такой политики в Firefox нет</td><td><code>--no-lock-history</code></td></tr>
+<tr><td>Аккаунт Mozilla</td><td>Вход и синхронизация отключены</td><td>Удалить <code>DisableFirefoxAccounts</code> из файла</td></tr>
+<tr><td>Геолокация, уведомления, VR</td><td>Сайты не могут запросить доступ. Видео не запускается само</td><td>Изменить <code>Permissions</code> в файле</td></tr>
+</table>
+<div class="note"><h4>ПРАВКИ ВРУЧНУЮ</h4>
+Файл политик в Firefox один на всю систему, и повторный запуск скрипта его перезаписывает. Свои изменения сохраните отдельно.</div>
+</section>
+
+<section>
+<h2><span class="num">04</span> ВСЕ ПОЛИТИКИ ПО УМОЛЧАНИЮ</h2>
+<table>
+<tr><th>Политика</th><th>Зачем</th></tr>
+<tr><td><code>HttpsOnlyMode</code>, <code>SSLVersionMin</code></td><td>Предупреждение перед http, TLS не ниже 1.2</td></tr>
+<tr><td><code>DisableSecurityBypass</code></td><td>Нельзя пройти мимо ошибки сертификата и предупреждения о вредоносном сайте</td></tr>
+<tr><td><code>EnableTrackingProtection</code>, <code>Cookies</code></td><td>Строгая защита от слежки, сторонние cookie разделены по сайтам</td></tr>
+<tr><td><code>DNSOverHTTPS</code></td><td>См. раздел 6</td></tr>
+<tr><td><code>ExtensionSettings</code>, <code>InstallAddonsPermission</code>, <code>ExtensionUpdate</code></td><td>uBlock Origin ставится всем, остальные расширения закрыты, обновления включены</td></tr>
+<tr><td><code>DisableDeveloperTools</code>, <code>BlockAboutConfig</code>, <code>BlockAboutProfiles</code></td><td>Нельзя менять скрытые настройки и создать чистый профиль из браузера</td></tr>
+<tr><td><code>DisablePrivateBrowsing</code>, <code>DisableForgetButton</code>, <code>SanitizeOnShutdown</code>, <code>places.history.enabled</code></td><td>История ведётся всегда</td></tr>
+<tr><td><code>PasswordManagerEnabled</code>, <code>OfferToSaveLogins</code>, <code>DisablePasswordReveal</code>, <code>DisableFormHistory</code></td><td>Пароли и данные форм не сохраняются</td></tr>
+<tr><td><code>DisableTelemetry</code>, <code>DisableFirefoxStudies</code>, <code>DisableFeedbackCommands</code></td><td>Нет телеметрии и экспериментов Mozilla</td></tr>
+<tr><td><code>DisableFirefoxAccounts</code>, <code>DisableProfileImport</code>, <code>DisableSetDesktopBackground</code></td><td>Нет синхронизации и импорта из других браузеров</td></tr>
+<tr><td><code>SearchSuggestEnabled</code>, <code>FirefoxSuggest</code>, <code>FirefoxHome</code>, <code>UserMessaging</code></td><td>Без подсказок поиска, рекламы на новой вкладке и предложений Mozilla</td></tr>
+<tr><td><code>Permissions</code>, <code>PopupBlocking</code></td><td>Запросы геолокации, уведомлений и VR закрыты, всплывающие окна блокируются</td></tr>
+<tr><td><code>network.predictor.enabled</code>, <code>network.dns.disablePrefetch</code></td><td>Firefox не обращается к сайтам, которые пользователь не открывал</td></tr>
+<tr><td><code>privacy.globalprivacycontrol.enabled</code></td><td>Сайтам отправляется сигнал «не продавать мои данные»</td></tr>
+</table>
+</section>
+
+<section>
+<h2><span class="num">05</span> КЛЮЧИ</h2>
+<table>
+<tr><th>Ключ</th><th>Действие</th></tr>
+<tr><td><code>--dry-run</code></td><td>Показать файл и план, ничего не менять</td></tr>
+<tr><td><code>--show</code>, <code>--remove</code></td><td>Показать записанное, снять политики</td></tr>
+<tr><td><code>--allow-ext ID</code></td><td>Разрешить пользователям ставить расширение. ID вида <code>name@example.org</code> или <code>{8-4-4-4-12}</code> вместе со скобками, его видно в <code>about:support</code></td></tr>
+<tr><td><code>--force-ext 'ID=URL'</code></td><td>Поставить всем. Нужен прямой https-адрес файла <code>.xpi</code></td></tr>
+<tr><td><code>--no-ublock</code>, <code>--with-bitwarden</code></td><td>Не ставить uBlock Origin, поставить Bitwarden</td></tr>
+<tr><td><code>--http-allow HOST</code></td><td>Открывать сайт без HTTPS без предупреждения</td></tr>
+<tr><td><code>--allow-cert-exceptions</code></td><td>Разрешить обход ошибки сертификата</td></tr>
+<tr><td><code>--webrtc off|proxy</code></td><td>Выключить WebRTC совсем (звонки в браузере не работают) или пускать его только через прокси</td></tr>
+<tr><td><code>--doh auto|on|off</code></td><td>Режим DNS поверх HTTPS</td></tr>
+<tr><td><code>--allow-passwords</code>, <code>--allow-devtools</code>, <code>--no-block-private</code>, <code>--no-lock-history</code></td><td>Снять отдельный запрет</td></tr>
+<tr><td><code>--also-distribution</code></td><td>Записать файл ещё и в каталог установки Firefox. Обычно не нужно</td></tr>
+</table>
+</section>
+
+<section>
+<h2><span class="num">06</span> DNS ПОВЕРХ HTTPS</h2>
+<ul>
+<li><strong>auto</strong> (по умолчанию). DoH включается, если на машине не найден прокси. Если DoH-сервер не ответил, Firefox возвращается к обычному DNS.</li>
+<li><strong>on</strong>. То же, даже при найденном прокси.</li>
+<li><strong>off</strong>. DoH выключен, и включить его в настройках нельзя. Нужен, если домены записывает <a href="dns-query-log-deploy-reference-ru.html">dns-query-log-deploy.sh</a>.</li>
+</ul>
+</section>
+
+<section>
+<h2><span class="num">07</span> ОТ ЧЕГО ЭТО НЕ ЗАЩИЩАЕТ</h2>
+<ul>
+<li>Пользователь может стереть историю через меню или удалить файл <code>places.sqlite</code> в своём профиле.</li>
+<li>Другой браузер или Firefox из Flatpak политики не увидит.</li>
+<li>Пользователь с правами root снимет политики.</li>
+</ul>
+</section>
+
+<section>
+<h2><span class="num">08</span> ФАЙЛЫ И ОТКАТ</h2>
+<table>
+<tr><th>Путь</th><th>Что это</th></tr>
+<tr><td><code>/etc/firefox/policies/policies.json</code></td><td>Политики</td></tr>
+<tr><td><code>/var/lib/zavetsec/firefox-policy/</code></td><td>Список записанных файлов и копия чужого файла, если он был</td></tr>
+<tr><td><code>/var/backups/firefox-policy/&lt;время&gt;/rollback.sh</code></td><td>Откат одного запуска</td></tr>
+</table>
+<p>Если на машине уже был чужой <code>policies.json</code>, скрипт предупредит, отложит его и заменит своим. <code>--remove</code> вернёт его на место. Файл, который записал не этот скрипт, <code>--remove</code> не удаляет.</p>
+</section>
+
+<section>
+<h2><span class="num">09</span> ЧТО ПРОВЕРЕНО И ЧТО ИЗМЕНИЛОСЬ</h2>
+<div class="ok"><h4>ПРОВЕРЕНО</h4>
+Ubuntu 26.04 в виртуальной машине, Firefox 162 и 153.9 ESR (сборки conda-forge): нет ошибок в <code>about:policies</code>, значения и блокировка настроек, языковой пакет, удаление и запрет посторонних расширений, разрешённые и обязательные расширения на тестовых файлах, WebRTC, DoH, исключения для http, повторный запуск, откат, снятие, возврат чужого файла.</div>
+<div class="note"><h4>НЕ ПРОВЕРЕНО</h4>
+Загрузка uBlock Origin и Bitwarden с addons.mozilla.org и Firefox из snap: в тестовой среде не было доступа к этим серверам.</div>
+<table>
+<tr><th>Было в 1.0</th><th>Стало в 1.1</th></tr>
+<tr><td>Удалялись языковые пакеты и словари</td><td>Остаются</td></tr>
+<tr><td>Bitwarden не ставился: в ID не хватало фигурных скобок</td><td>ID исправлен</td></tr>
+<tr><td><code>--allow-ext</code> не действовал: установка с сайтов была закрыта целиком</td><td>Установка открыта, а расширения отбираются по списку</td></tr>
+<tr><td><code>--doh off</code> ничего не менял</td><td>DoH выключен и заблокирован</td></tr>
+<tr><td>Можно было отключить ведение истории или очищать её при выходе</td><td>Заблокировано</td></tr>
+<tr><td>Чужой <code>policies.json</code> заменялся молча, а <code>--remove</code> его удалял</td><td>Предупреждение и возврат</td></tr>
+<tr><td>Неизвестное поле в файле давало ошибку в <code>about:policies</code></td><td>Ошибок нет</td></tr>
+<tr><td>—</td><td>Новые ключи <code>--http-allow</code> и <code>--allow-cert-exceptions</code></td></tr>
+</table>
+</section>
+
+<footer>ZAVETSEC · PRACTICAL SECURITY ENGINEERING · firefox-policy-deploy v1.1 · self-contained, no external requests</footer>
+</div>
+</body>
+</html>

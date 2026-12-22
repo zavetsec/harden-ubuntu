@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>dns-query-log-deploy v3.0 — полное описание</title>
+<style>
+/* self-contained: никаких внешних запросов. Фирменные шрифты применяются,
+   если установлены локально, иначе системные фолбэки. */
+:root{
+  --bg:#0a0d10; --panel:#0d1117; --panel2:#11161d; --line:#1d2733;
+  --txt:#c9d4de; --dim:#7d8b99; --grn:#00ff88; --grn2:#00cc6a;
+  --yel:#ffcc44; --red:#ff5566; --blu:#4db8ff; --pur:#c792ea;
+  --mono:'JetBrains Mono',ui-monospace,'Cascadia Mono',Consolas,Menlo,monospace;
+  --disp:'Rajdhani','Bahnschrift','Arial Narrow',sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:var(--mono);
+  font-size:14px;line-height:1.65;position:relative;overflow-x:hidden}
+/* scanline overlay */
+body::before{content:'';position:fixed;inset:0;pointer-events:none;z-index:999;
+  background:repeating-linear-gradient(0deg,transparent 0 2px,rgba(0,0,0,.12) 2px 4px)}
+/* radial glow */
+body::after{content:'';position:fixed;top:-30vh;left:50%;transform:translateX(-50%);
+  width:120vw;height:80vh;pointer-events:none;z-index:0;
+  background:radial-gradient(ellipse at center,rgba(0,255,136,.06),transparent 60%)}
+.wrap{max-width:1060px;margin:0 auto;padding:36px 26px 80px;position:relative;z-index:1}
+
+h1,h2,h3{font-family:var(--disp);letter-spacing:.05em;line-height:1.2}
+h1{font-size:34px;color:#fff;margin:8px 0 4px}
+h2{font-size:23px;color:var(--grn);margin:0 0 14px;display:flex;align-items:center;gap:14px}
+h3{font-size:17px;color:#e8eef4;margin:22px 0 8px}
+a{color:var(--grn2);text-decoration:none}
+code{font-family:var(--mono);background:#0f1722;border:1px solid var(--line);
+  padding:1px 6px;border-radius:4px;color:#9be8c0;font-size:.92em;white-space:nowrap}
+strong{color:#e8eef4}
+
+/* header */
+.hdr{border:1px solid var(--grn2);border-radius:10px;padding:26px 30px;
+  background:linear-gradient(180deg,#0d1510,#0d1117 70%);position:relative;overflow:hidden}
+.hdr .brand{font-family:var(--disp);letter-spacing:.22em;color:var(--grn2);font-size:13px}
+.hdr .ver{display:inline-block;margin-left:10px;border:1px solid var(--grn2);border-radius:4px;
+  padding:1px 8px;color:var(--grn);font-size:12px;letter-spacing:.08em}
+.hdr p.sub{color:var(--dim);margin:8px 0 0;max-width:760px}
+.status{display:flex;gap:26px;margin-top:18px;flex-wrap:wrap}
+.status .it{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:12px;letter-spacing:.06em}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--grn);box-shadow:0 0 8px var(--grn);
+  animation:pulse 1.8s infinite}
+.dot.y{background:var(--yel);box-shadow:0 0 8px var(--yel);animation-delay:.4s}
+.dot.b{background:var(--blu);box-shadow:0 0 8px var(--blu);animation-delay:.9s}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.dot{animation:none}}
+
+/* sections */
+section{margin-top:44px}
+.num{font-family:var(--disp);font-size:15px;color:var(--bg);background:var(--grn);
+  border-radius:4px;padding:1px 9px;letter-spacing:.05em}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px 22px;margin:12px 0}
+
+/* matrix tables */
+table{width:100%;border-collapse:collapse;margin:12px 0;background:var(--panel);
+  border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:13px}
+th{font-family:var(--disp);letter-spacing:.08em;text-align:left;color:var(--grn);
+  background:#0f1520;padding:9px 12px;border-bottom:1px solid var(--grn2);font-size:13px}
+td{padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:none}
+tr:hover td{background:#101823}
+td.c,th.c{text-align:center}
+.on{color:var(--grn)} .off{color:var(--dim)} .kept{color:var(--blu)}
+
+/* badges */
+.tag{display:inline-block;font-size:11px;font-family:var(--disp);letter-spacing:.09em;
+  border-radius:3px;padding:1px 7px;margin-right:4px;vertical-align:1px}
+.t-high{background:#2a1216;color:var(--red);border:1px solid #5c2430}
+.t-med{background:#2a2312;color:var(--yel);border:1px solid #5c5024}
+.t-low{background:#122a1c;color:var(--grn);border:1px solid #245c3a}
+.t-opt{background:#12202a;color:var(--blu);border:1px solid #24455c}
+.t-pass{background:#122a1c;color:var(--grn);border:1px solid #245c3a}
+.t-fail{background:#2a1216;color:var(--red);border:1px solid #5c2430}
+.t-warn{background:#2a2312;color:var(--yel);border:1px solid #5c5024}
+.t-skip{background:#1a1f26;color:var(--dim);border:1px solid #2a3542}
+
+/* code blocks */
+pre{background:#0c1219;border:1px solid var(--line);border-left:3px solid var(--grn2);
+  border-radius:6px;padding:14px 18px;overflow-x:auto;font-size:13px;line-height:1.6}
+pre .cm{color:#5d6b79} pre .k{color:var(--grn)} pre .p{color:var(--blu)} pre .s{color:var(--yel)}
+
+/* alert boxes */
+.alert{border:1px solid #5c2430;border-left:4px solid var(--red);background:#160d10;
+  border-radius:6px;padding:14px 18px;margin:14px 0}
+.alert h4{margin:0 0 6px;font-family:var(--disp);color:var(--red);letter-spacing:.06em;font-size:15px}
+.note{border:1px solid #24455c;border-left:4px solid var(--blu);background:#0d1218;
+  border-radius:6px;padding:14px 18px;margin:14px 0}
+.note h4{margin:0 0 6px;font-family:var(--disp);color:var(--blu);letter-spacing:.06em;font-size:15px}
+.ok{border:1px solid #245c3a;border-left:4px solid var(--grn);background:#0d1510;
+  border-radius:6px;padding:14px 18px;margin:14px 0}
+.ok h4{margin:0 0 6px;font-family:var(--disp);color:var(--grn);letter-spacing:.06em;font-size:15px}
+
+ul{padding-left:22px;margin:8px 0}
+li{margin:5px 0}
+.flow{color:var(--grn2);white-space:pre;font-size:13px;line-height:1.5}
+.mod{border:1px solid var(--line);border-radius:8px;margin:14px 0;overflow:hidden}
+.mod .mh{display:flex;align-items:center;gap:12px;background:#0f1520;
+  padding:10px 16px;border-bottom:1px solid var(--line)}
+.mod .mh .mn{font-family:var(--disp);color:var(--grn);font-size:16px;letter-spacing:.08em}
+.mod .mh .mk{color:var(--dim);font-size:12px}
+.mod .mb{padding:14px 18px}
+footer{margin-top:60px;color:var(--dim);font-size:12px;text-align:center;letter-spacing:.06em}
+@media (max-width:760px){table,.flow{display:block;overflow-x:auto}td code{white-space:normal;overflow-wrap:anywhere}}
+@media (max-width:760px){code{white-space:normal;overflow-wrap:anywhere}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="hdr">
+  <div class="brand">ZAVETSEC // DEFENSIVE TOOLING</div>
+  <h1>dns-query-log-deploy <span class="ver">v3.0</span></h1>
+  <p class="sub">Записывает все доменные имена, которые запрашивает машина, в текстовый файл, доступный только root.</p>
+  <p class="sub"><a href="dns-query-log-deploy-reference.html">English version</a> · <a href="../zavetsec-harden-ubuntu-reference-ru.html">Описание основного скрипта</a></p>
+  <div class="status">
+    <div class="it"><span class="dot"></span>ЕСТЬ --dry-run</div>
+    <div class="it"><span class="dot y"></span>САМОПРОВЕРКА + ОТКАТ</div>
+    <div class="it"><span class="dot b"></span>ПРОВЕРЕНО НА 22.04, 24.04, 26.04</div>
+  </div>
+</div>
+
+<div class="alert"><h4>СТОИТ v2.0? ОБНОВИТЕ</h4>
+В 2.0 журнал переставал пополняться после первой ночной ротации, а смена сети или остановка dnsmasq могла оставить машину без DNS. Запустите версию 3.0 поверх: она сама снимет старый способ и сохранит собранные записи.</div>
+<div class="alert"><h4>ПРЕДУПРЕДИТЕ ПОЛЬЗОВАТЕЛЕЙ</h4>
+Это журнал посещений. Во многих странах следить за сотрудниками можно только после уведомления, часто письменного. Выясните свои требования до запуска.</div>
+
+<section>
+<h2><span class="num">01</span> ЧТО ДЕЛАЕТ</h2>
+<div class="panel">
+<p>Каждый раз, когда программа на машине спрашивает адрес сайта, имя домена попадает в <code>/var/log/dns-queries/queries.log</code>. Каталог открыт только root, журнал ротируется каждый день и по умолчанию хранится 30 дней.</p>
+</div>
+<pre>2026-12-22T17:14:57+0000 query[A] example.com success<span class="cm">       # способ resolved</span>
+Dec 22 17:14:57 dnsmasq[7733]: query[A] example.com from 127.0.0.1<span class="cm">    # способ dnsmasq</span></pre>
+</section>
+
+<section>
+<h2><span class="num">02</span> БЫСТРЫЙ СТАРТ</h2>
+<pre>curl -fsSLO https://raw.githubusercontent.com/zavetsec/harden-ubuntu/main/dns-query-log-deploy.sh
+chmod +x dns-query-log-deploy.sh
+sudo ./dns-query-log-deploy.sh --dry-run<span class="cm">    # показать план и выбранный способ</span>
+sudo ./dns-query-log-deploy.sh<span class="cm">              # включить, в конце — самопроверка</span>
+sudo ./dns-query-log-deploy.sh --show<span class="cm">       # состояние и последние записи</span>
+sudo ./dns-query-log-deploy.sh --remove<span class="cm">     # выключить</span></pre>
+</section>
+
+<section>
+<h2><span class="num">03</span> ДВА СПОСОБА</h2>
+<p>Способ выбирается автоматически.</p>
+<table>
+<tr><th></th><th>resolved</th><th>dnsmasq</th></tr>
+<tr><td>Где</td><td>24.04 и 26.04</td><td>22.04 и машины, где DNS идёт мимо systemd-resolved</td></tr>
+<tr><td>Как</td><td>Служба читает <code>resolvectl monitor</code> и пишет имена в файл</td><td>dnsmasq становится первым DNS-сервером машины и ведёт журнал</td></tr>
+<tr><td>Настройки DNS</td><td>Не меняются</td><td>Меняются, при откате возвращаются</td></tr>
+<tr><td>Если сломается</td><td>Прервётся только запись</td><td>Служба поднимается сама через секунду</td></tr>
+<tr><td>Новые пакеты</td><td>Нет</td><td><code>dnsmasq</code></td></tr>
+</table>
+<div class="note"><h4>ЗАЩИТА СПОСОБА DNSMASQ</h4>
+Если после включения имена перестали открываться, скрипт сам возвращает всё как было. Он не начнёт работу, если dnsmasq уже занят другим делом, DNS настроен на нескольких интерфейсах (VPN) или <code>/etc/resolv.conf</code> перезаписывает другая программа. Продолжить вопреки этому — <code>--force</code>.</div>
+</section>
+
+<section>
+<h2><span class="num">04</span> ЧЕГО НЕТ В ЖУРНАЛЕ</h2>
+<ul>
+<li><strong>Браузера с включённым DoH.</strong> Chrome и Firefox тогда спрашивают DNS сами. Выключите: <code>chrome-policy-deploy.sh --doh off</code> и <code>firefox-policy-deploy.sh --doh off</code>.</li>
+<li><strong>Трафика через прокси.</strong> Имена разрешает прокси, и журнал нужно вести на нём. Скрипт предупредит, если увидит прокси.</li>
+<li><strong>Контейнеров Docker и VPN-клиентов со своим DNS.</strong></li>
+<li><strong>Полных адресов страниц.</strong> Видно только домен.</li>
+<li><strong>Имени пользователя.</strong> На уровне DNS неизвестно, кто сделал запрос.</li>
+</ul>
+</section>
+
+<section>
+<h2><span class="num">05</span> КЛЮЧИ</h2>
+<table>
+<tr><th>Ключ</th><th>Действие</th></tr>
+<tr><td><code>--dry-run</code></td><td>Показать план, ничего не менять</td></tr>
+<tr><td><code>--retain N</code></td><td>Хранить N дней, обычно 30</td></tr>
+<tr><td><code>--show</code></td><td>Способ, состояние службы, последние 15 запросов</td></tr>
+<tr><td><code>--tail</code></td><td>Следить за запросами вживую</td></tr>
+<tr><td><code>--verify</code></td><td>Запросить пробное имя и проверить, что оно появилось в журнале</td></tr>
+<tr><td><code>--method resolved|dnsmasq</code></td><td>Выбрать способ вручную</td></tr>
+<tr><td><code>--force</code></td><td>Не останавливаться на предупреждениях способа dnsmasq</td></tr>
+<tr><td><code>--remove</code></td><td>Выключить и вернуть настройки. Собранный журнал остаётся</td></tr>
+</table>
+</section>
+
+<section>
+<h2><span class="num">06</span> ФАЙЛЫ И ОТКАТ</h2>
+<table>
+<tr><th>Путь</th><th>Что это</th></tr>
+<tr><td><code>/var/log/dns-queries/</code></td><td>Журнал и архивы, права 700</td></tr>
+<tr><td><code>/etc/logrotate.d/dns-queries</code></td><td>Ротация</td></tr>
+<tr><td><code>/etc/systemd/system/zavetsec-dns-log.service</code>, <code>/usr/local/lib/zavetsec/dns-query-log.py</code></td><td>Способ resolved</td></tr>
+<tr><td><code>/etc/dnsmasq.d/99-dns-log.conf</code>, <code>/etc/systemd/system/dnsmasq.service.d/50-zavetsec-restart.conf</code></td><td>Способ dnsmasq</td></tr>
+<tr><td><code>/etc/systemd/resolved.conf.d/50-zavetsec-no-stub.conf</code> или <code>/etc/resolv.conf</code></td><td>Направляет DNS в dnsmasq</td></tr>
+<tr><td><code>/var/backups/dns-query-log/&lt;время&gt;/rollback.sh</code></td><td>Откат, то же что <code>--remove</code></td></tr>
+</table>
+<p>Пакет dnsmasq удаляется, только если его поставил скрипт версии 3.0. После 2.0 он остаётся: удалите его сами, <code>sudo apt purge dnsmasq</code>, если он не нужен другим программам. После <code>--remove</code> журнал больше не ротируется, удалите его вручную, когда он станет не нужен.</p>
+</section>
+
+<section>
+<h2><span class="num">07</span> ОТ ЧЕГО ЭТО НЕ ЗАЩИЩАЕТ</h2>
+<ul>
+<li>Пользователь с правами root может выключить запись или стереть журнал. Если нужна защита от этого, отправляйте журнал на другой сервер.</li>
+<li>Программа может обратиться к сайту по IP-адресу или использовать свой DNS, и в журнале этого не будет.</li>
+</ul>
+</section>
+
+<section>
+<h2><span class="num">08</span> ЧТО ПРОВЕРЕНО И ЧТО ИЗМЕНИЛОСЬ</h2>
+<div class="ok"><h4>ПРОВЕРЕНО</h4>
+Виртуальные машины 22.04, 24.04 и 26.04: включение, повторный запуск, две ротации подряд, перезагрузка, аварийная остановка службы, смена DNS-сервера, откат. Отдельно: переход с 2.0, машина без systemd-resolved, занятый dnsmasq, несколько DNS-интерфейсов, ошибка в настройках dnsmasq. Chrome и Firefox с <code>--doh off</code> попадают в журнал.</div>
+<div class="note"><h4>НЕ ПРОВЕРЕНО</h4>
+Ubuntu 20.04 и работа с настоящим VPN-клиентом.</div>
+<table>
+<tr><th>Было в 2.0</th><th>Стало в 3.0</th></tr>
+<tr><td>После первой ротации записи шли в старый файл</td><td>Журнал пополняется всегда</td></tr>
+<tr><td>Адрес DNS-сервера запоминался навсегда, в другой сети интернет пропадал</td><td>Берётся текущий</td></tr>
+<tr><td>На 24.04 и новее весь DNS шёл через dnsmasq</td><td>Настройки DNS не меняются</td></tr>
+<tr><td>Рядом с пакетом <code>ubuntu-fan</code>, который ставится вместе с docker.io, dnsmasq не запускался</td><td>Режим привязки подбирается</td></tr>
+<tr><td>Чужой dnsmasq перенастраивался молча</td><td>Скрипт останавливается и предупреждает</td></tr>
+<tr><td>Неудачный запуск оставлял сломанную службу</td><td>Изменения отменяются</td></tr>
+</table>
+</section>
+
+<footer>ZAVETSEC · PRACTICAL SECURITY ENGINEERING · dns-query-log-deploy v3.0 · self-contained, no external requests</footer>
+</div>
+</body>
+</html>

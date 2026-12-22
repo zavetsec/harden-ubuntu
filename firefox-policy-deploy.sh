@@ -6,11 +6,13 @@
 #
 #  Что делает:
 #    * пишет /etc/firefox/policies/policies.json — этот путь работает и для
-#      snap-сборки Ubuntu, и для deb от Mozilla, и для Flatpak
+#      snap-сборки Ubuntu, и для deb от Mozilla (Flatpak этот каталог не видит)
 #    * принудительно ставит всем uBlock Origin (ПОЛНЫЙ, не Lite — в Firefox
 #      сохранён блокирующий webRequest, поэтому MV3-урезание его не коснулось)
-#    * блокирует установку любых других расширений
-#    * отключает инструменты разработчика, телеметрию, Pocket, синхронизацию
+#    * блокирует установку любых других расширений и тем; уже стоящие у
+#      пользователей расширения, которых нет в списке, Firefox УДАЛИТ
+#      (языковые пакеты и словари остаются — интерфейс не станет английским)
+#    * отключает инструменты разработчика, телеметрию, синхронизацию
 #    * включает строгую защиту от отслеживания и режим только-HTTPS
 #    * проверяет валидность JSON и права доступа, делает бэкап и откат
 #
@@ -21,44 +23,48 @@
 #    sudo ./firefox-policy-deploy.sh --no-ublock        # без uBlock Origin
 #    sudo ./firefox-policy-deploy.sh --webrtc off       # выключить WebRTC совсем
 #    sudo ./firefox-policy-deploy.sh --webrtc proxy     # WebRTC только через прокси
-#    sudo ./firefox-policy-deploy.sh --doh off          # не трогать DNS вообще
+#    sudo ./firefox-policy-deploy.sh --doh off          # DNS только через систему (нужно для DNS-лога)
+#    sudo ./firefox-policy-deploy.sh --http-allow HOST  # сайт без HTTPS открывать без предупреждения
+#    sudo ./firefox-policy-deploy.sh --allow-cert-exceptions # разрешить обход ошибок сертификата
 #    sudo ./firefox-policy-deploy.sh --no-lock-history  # разрешить чистить историю
 #    sudo ./firefox-policy-deploy.sh --no-block-private # разрешить приватный режим
 #    sudo ./firefox-policy-deploy.sh --allow-passwords  # разрешить менеджер паролей
 #    sudo ./firefox-policy-deploy.sh --with-bitwarden   # принудительно поставить расширение Bitwarden
-#
-#  ЧЕГО СКРИПТ НЕ ДЕЛАЕТ НИКОГДА:
-#    * не задаёт политику Proxy и не пишет ни одного параметра network.proxy.*
-#    * не переключает Firefox на системный прокси и не уводит с него
-#    Настройки прокси остаются ровно такими, какими вы их сделали. Перед
-#    записью файла это проверяется автоматически (см. «страховка от прокси»).
 #    sudo ./firefox-policy-deploy.sh --force-ext 'ID=URL'   # доп. расширение
 #    sudo ./firefox-policy-deploy.sh --allow-ext ID     # разрешить установку
 #    sudo ./firefox-policy-deploy.sh --also-distribution # + в каталог установки
 #    sudo ./firefox-policy-deploy.sh --show             # что применено сейчас
 #    sudo ./firefox-policy-deploy.sh --remove           # снять политики
 #
+#  ЧЕГО СКРИПТ НЕ ДЕЛАЕТ НИКОГДА:
+#    * не задаёт политику Proxy и не пишет ни одного параметра network.proxy.*
+#    * не переключает Firefox на системный прокси и не уводит с него
+#    Настройки прокси остаются ровно такими, какими вы их сделали. Перед
+#    записью файла это проверяется автоматически (см. «страховка от прокси»).
+#
 #  Проверка результата: откройте в Firefox about:policies
 # ============================================================================
 set -uo pipefail
 
-VER="1.0"
+VER="1.1"
 DRY=0; REMOVE=0; SHOW=0; ALLOW_DEVTOOLS=0; NO_UBLOCK=0; ALSO_DIST=0
 LOCK_HISTORY=1; BLOCK_PRIVATE=1
 WEBRTC="default"; DOH="auto"; BLOCK_PASSWORDS=1; WITH_BITWARDEN=0
-ALLOW_EXTS=(); FORCE_SPECS=()
+ALLOW_EXTS=(); FORCE_SPECS=(); HTTP_ALLOW=(); CERT_EXC=0
 
 POLICY_DIR="/etc/firefox/policies"
 POLICY_FILE="${POLICY_DIR}/policies.json"
 TS="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="/var/backups/firefox-policy/${TS}"
 ROLLBACK="${BACKUP_DIR}/rollback.sh"
+# что записал сам скрипт и какие чужие файлы лежали на этих местах до него
+STATE_DIR="/var/lib/zavetsec/firefox-policy"
 
 # В Firefox расширения адресуются не 32-буквенным ID как в Chrome, а
 # идентификатором вида addon@example.com, и для принудительной установки
 # нужен прямой URL на .xpi.
 UBLOCK_ID="uBlock0@raymondhill.net"
-BITWARDEN_ID="446900e4-71c2-419f-a6a7-df9c091e268b"
+BITWARDEN_ID="{446900e4-71c2-419f-a6a7-df9c091e268b}"   # скобки — часть идентификатора
 BITWARDEN_URL="https://addons.mozilla.org/firefox/downloads/latest/bitwarden-password-manager/latest.xpi"
 UBLOCK_URL="https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
 
@@ -91,6 +97,10 @@ while [[ $# -gt 0 ]]; do case "$1" in
     --doh)               [[ -n "${2:-}" ]] || die "--doh требует on|off|auto"
                          DOH="$2"; shift;;
     --doh=*)             DOH="${1#*=}";;
+    --http-allow)        [[ -n "${2:-}" ]] || die "--http-allow требует имя хоста"
+                         HTTP_ALLOW+=("$2"); shift;;
+    --http-allow=*)      HTTP_ALLOW+=("${1#*=}");;
+    --allow-cert-exceptions) CERT_EXC=1;;
     --allow-ext)         [[ -n "${2:-}" ]] || die "--allow-ext требует ID расширения"
                          ALLOW_EXTS+=("$2"); shift;;
     --allow-ext=*)       ALLOW_EXTS+=("${1#*=}");;
@@ -99,7 +109,7 @@ while [[ $# -gt 0 ]]; do case "$1" in
     --force-ext=*)       FORCE_SPECS+=("${1#*=}");;
     --remove)            REMOVE=1;;
     --show)              SHOW=1;;
-    --no-color)          export NO_COLOR=1;;
+    --no-color)          R=''; G=''; Y=''; C=''; E=''; D=''; B='';;
     -h|--help)           awk 'NR>1{ if(/^#/){sub(/^# ?/,"");print} else exit }' "$0"; exit 0;;
     --version)           echo "$VER"; exit 0;;
     *) die "неизвестный аргумент: $1 (см. --help)";;
@@ -120,6 +130,9 @@ elif command -v firefox >/dev/null 2>&1; then
     FF_KIND="есть в PATH"
 fi
 
+HAS_FLATPAK=0
+command -v flatpak >/dev/null 2>&1 && flatpak info org.mozilla.firefox >/dev/null 2>&1 && HAS_FLATPAK=1
+
 # --- режим просмотра --------------------------------------------------------
 if [[ "$SHOW" == "1" ]]; then
     info "установка Firefox: ${FF_KIND}"
@@ -133,7 +146,7 @@ if [[ "$SHOW" == "1" ]]; then
     else
         info "политики не найдены: ${POLICY_FILE} отсутствует"
     fi
-    for d in "${DIST_DIRS[@]}"; do
+    for d in ${DIST_DIRS[@]+"${DIST_DIRS[@]}"}; do
         [[ -e "${d}/policies.json" ]] && { echo; printf '%s── %s/policies.json%s\n' "$B" "$d" "$R"; cat "${d}/policies.json"; }
     done
     echo; info "фактически применённое смотрите в браузере: about:policies"
@@ -166,19 +179,41 @@ fi
 info "установка Firefox: ${FF_KIND}"
 [[ "$FF_KIND" == "не найден" ]] && warn "Firefox не обнаружен — политики всё равно запишутся и сработают после установки"
 
+[[ "$HAS_FLATPAK" == "1" ]] && warn "есть Firefox из Flatpak: он ${POLICY_DIR} не читает, политики на него НЕ подействуют"
+
+# --- свой файл или чужой -----------------------------------------------------
+# В Firefox файл политик один на всю систему. Если до скрипта там лежал файл
+# другого администратора, он откладывается в STATE_DIR и возвращается при --remove.
+flat() { printf '%s' "$1" | tr '/' '_'; }
+is_ours() {  # путь -> 0, если файл записан этим скриптом (в т.ч. версией 1.0)
+    grep -qsxF "$1" "${STATE_DIR}/files" && return 0
+    grep -qs '"_comment": "Managed by firefox-policy-deploy.sh' "$1"
+}
+
 # --- снятие -----------------------------------------------------------------
 if [[ "$REMOVE" == "1" ]]; then
-    if [[ -e "$POLICY_FILE" ]]; then run rm -f "$POLICY_FILE"; ok "удалён $POLICY_FILE"
-    else info "нет $POLICY_FILE"; fi
-    for d in "${DIST_DIRS[@]}"; do
-        [[ -e "${d}/policies.json" ]] && { run rm -f "${d}/policies.json"; ok "удалён ${d}/policies.json"; }
+    for f in "$POLICY_FILE" ${DIST_DIRS[@]+"${DIST_DIRS[@]/%//policies.json}"}; do
+        if [[ ! -e "$f" ]]; then info "нет $f"; continue; fi
+        if ! is_ours "$f"; then warn "$f записан не этим скриптом — не трогаю"; continue; fi
+        if [[ "$DRY" == "1" ]]; then dry "удалил бы $f"; continue; fi
+        if [[ -e "${STATE_DIR}/orig$(flat "$f")" ]]; then
+            cp -a "${STATE_DIR}/orig$(flat "$f")" "$f"; ok "возвращён файл, который был до скрипта: $f"
+        else
+            rm -f "$f"; ok "удалён $f"
+            rmdir "${f%/*}" "$(dirname "${f%/*}")" 2>/dev/null
+        fi
     done
+    [[ "$DRY" == "1" ]] || { rm -rf "$STATE_DIR"; rmdir "${STATE_DIR%/*}" 2>/dev/null; }
     info "перезапустите Firefox, чтобы изменения вступили в силу"
+    info "расширения, удалённые политикой у пользователей, сами не вернутся"
     exit 0
 fi
 
 # --- расширения -------------------------------------------------------------
-# Блок ExtensionSettings: "*" запрещает всё, дальше точечные исключения.
+# Блок ExtensionSettings: в "*" разрешены только языковые пакеты и словари —
+# расширения и темы под запретом, дальше точечные исключения по ID.
+# "installation_mode": "blocked" здесь НЕ годится: Firefox тогда удаляет у
+# пользователей и языковые пакеты, и русский интерфейс становится английским.
 EXT_ENTRIES=()
 
 if [[ "$NO_UBLOCK" != "1" ]]; then
@@ -199,7 +234,9 @@ if [[ "$WITH_BITWARDEN" == "1" ]]; then
     info "расширение Bitwarden будет установлено принудительно (сервер bitwarden.com по умолчанию)"
 fi
 
-for spec in "${FORCE_SPECS[@]}"; do
+good_id() { [[ "$1" =~ ^([A-Za-z0-9._+-]*@[A-Za-z0-9._+-]+|\{[0-9A-Fa-f-]{36}\})$ ]] \
+    || die "'$1' — не ID расширения Firefox (нужен вид name@example.org или {8-4-4-4-12} в фигурных скобках)"; }
+for spec in ${FORCE_SPECS[@]+"${FORCE_SPECS[@]}"}; do
     fid="${spec%%=*}"; furl="${spec#*=}"
     if [[ "$fid" == "$spec" || -z "$furl" ]]; then
         err "--force-ext требует формат 'ID=URL', получено: ${spec}"
@@ -208,7 +245,8 @@ for spec in "${FORCE_SPECS[@]}"; do
         err "идентификатору браузер расширение найти не может."
         exit 1
     fi
-    [[ "$furl" =~ ^https:// ]] || { err "URL расширения должен начинаться с https:// — ${furl}"; exit 1; }
+    good_id "$fid"
+    [[ "$furl" =~ ^https://[^[:space:]\"\\]+$ ]] || die "URL расширения должен начинаться с https:// — ${furl}"
     EXT_ENTRIES+=("    \"${fid}\": {
       \"installation_mode\": \"force_installed\",
       \"install_url\": \"${furl}\",
@@ -216,17 +254,43 @@ for spec in "${FORCE_SPECS[@]}"; do
     }")
 done
 
-for aid in "${ALLOW_EXTS[@]}"; do
+for aid in ${ALLOW_EXTS[@]+"${ALLOW_EXTS[@]}"}; do
+    good_id "$aid"
     EXT_ENTRIES+=("    \"${aid}\": { \"installation_mode\": \"allowed\" }")
 done
 
 EXT_JSON="    \"*\": {
-      \"installation_mode\": \"blocked\",
-      \"allowed_types\": [\"extension\"],
+      \"allowed_types\": [\"locale\", \"dictionary\"],
       \"blocked_install_message\": \"Установка расширений на этой машине разрешена только администратором.\"
     }"
-for e in "${EXT_ENTRIES[@]}"; do EXT_JSON+=",
+for e in ${EXT_ENTRIES[@]+"${EXT_ENTRIES[@]}"}; do EXT_JSON+=",
 ${e}"; done
+
+# Default:false выключает установку с сайтов целиком — вместе с расширениями из
+# --allow-ext. Если такие есть, установку оставляем, а отбирает их ExtensionSettings.
+ADDON_INSTALL=false
+[[ ${#ALLOW_EXTS[@]} -gt 0 ]] && ADDON_INSTALL=true
+
+# --- сайты без HTTPS и с чужими сертификатами --------------------------------
+HTTP_BLOCK=""
+if [[ ${#HTTP_ALLOW[@]} -gt 0 ]]; then
+    for h in "${HTTP_ALLOW[@]}"; do
+        [[ "$h" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$ ]] \
+            || die "--http-allow ждёт имя хоста без http:// и пути, например intranet.local (получено: ${h})"
+        HTTP_BLOCK+="${HTTP_BLOCK:+, }\"http://${h}\""
+    done
+    HTTP_BLOCK="    \"HttpAllowlist\": [${HTTP_BLOCK}],
+"
+    info "без предупреждения об отсутствии HTTPS откроются: ${HTTP_ALLOW[*]}"
+fi
+if [[ "$CERT_EXC" == "1" ]]; then
+    CERT_BYPASS=false
+    info "ошибку сертификата пользователь сможет обойти (--allow-cert-exceptions)"
+else
+    CERT_BYPASS=true
+    warn "сайты с самоподписанным или просроченным сертификатом открыть будет НЕЛЬЗЯ"
+    warn "(роутеры, гипервизоры, внутренние панели); если они нужны — --allow-cert-exceptions"
+fi
 
 # --- DevTools ---------------------------------------------------------------
 if [[ "$ALLOW_DEVTOOLS" == "1" ]]; then
@@ -248,8 +312,10 @@ fi
 #   DisableForgetButton  — убирает кнопку "Забыть" (быстрая очистка истории)
 #   DisablePrivateBrowsing — запрещает приватный режим (в нём история не пишется,
 #                            иначе замок на историю обходится в один клик)
-# Плюс важно НЕ включать SanitizeOnShutdown — иначе Firefox сам чистит историю
-# при закрытии, что противоположно задаче. Мы его и не задаём.
+#   SanitizeOnShutdown=false и places.history.enabled=true — иначе пользователь
+#   сам включает в настройках «удалять историю при закрытии» или «не вести
+#   историю», и замок теряет смысл.
+# Пункт «Удалить историю» в меню остаётся: политики, которая его убирает, нет.
 #
 # ЧЕСТНО: как и в Chrome, это защита уровня интерфейса. Файл places.sqlite
 # лежит в профиле пользователя и доступен ему на запись — оператор с шеллом
@@ -257,11 +323,15 @@ fi
 # внешний (на прокси или на уровне сети), не внутри браузера.
 if [[ "$LOCK_HISTORY" == "1" ]]; then
     HISTORY_JSON='    "DisableForgetButton": true,
+    "SanitizeOnShutdown": false,
 '
-    info "кнопка быстрой очистки истории ('Забыть') будет убрана"
+    HISTORY_PREFS='
+      "places.history.enabled":               { "Value": true,  "Status": "locked" },'
+    info "кнопка 'Забыть' убрана; отключить ведение истории или чистить её при выходе нельзя"
+    warn "разово стереть историю через меню Firefox всё равно можно — такой политики в нём нет"
     warn "это НЕ мешает удалить файл истории в профиле — гарантию даёт только внешний лог"
 else
-    HISTORY_JSON=""
+    HISTORY_JSON=""; HISTORY_PREFS=""
     info "удаление истории оставлено разрешённым (--no-lock-history)"
 fi
 
@@ -325,11 +395,19 @@ case "$DOH" in
         warn "DoH включён принудительно при работающем прокси — внутренние имена могут перестать резолвиться"
     ;;
   off)
-    DOH_BLOCK=""
-    info "DoH не настраивается (--doh off)"
+    DOH_BLOCK='    "DNSOverHTTPS": {
+      "Enabled": false,
+      "Locked": true
+    },
+'
+    info "DoH выключен и заблокирован: Firefox спрашивает DNS у системы"
+    warn "цена: DNS-запросы браузера видны в сети до резолвера"
     ;;
   *) die "--doh принимает on, off или auto (получено: ${DOH})";;
 esac
+if [[ "$DOH" != "off" ]] && { systemctl is-active --quiet zavetsec-dns-log.service 2>/dev/null || [[ -e /etc/dnsmasq.d/99-dns-log.conf ]]; }; then
+    warn "на машине ведётся журнал DNS: запросы Firefox через DoH в него не попадут (нужны — укажите --doh off)"
+fi
 
 # --- WebRTC -----------------------------------------------------------------
 # За прокси WebRTC — главный канал утечки реального IP: он собирает ICE-кандидаты
@@ -370,14 +448,12 @@ esac
 POLICY_JSON=$(cat <<EOF
 {
   "policies": {
-    "_comment": "Managed by firefox-policy-deploy.sh — не редактируйте вручную",
-
 ${DEVTOOLS_JSON}
 
     "HttpsOnlyMode": "force_enabled",
-    "SSLVersionMin": "tls1.2",
+${HTTP_BLOCK}    "SSLVersionMin": "tls1.2",
     "DisableSecurityBypass": {
-      "InvalidCertificate": true,
+      "InvalidCertificate": ${CERT_BYPASS},
       "SafeBrowsing": true
     },
     "EnableTrackingProtection": {
@@ -395,14 +471,13 @@ ${DOH_BLOCK}
     "ExtensionSettings": {
 ${EXT_JSON}
     },
-    "InstallAddonsPermission": { "Default": false },
+    "InstallAddonsPermission": { "Default": ${ADDON_INSTALL} },
     "ExtensionUpdate": true,
 
     "DisableTelemetry": true,
     "DisableFirefoxStudies": true,
     "DisableFirefoxAccounts": true,
-${HISTORY_JSON}${PRIVATE_JSON}    "DisablePocket": true,
-    "DisableFeedbackCommands": true,
+${HISTORY_JSON}${PRIVATE_JSON}    "DisableFeedbackCommands": true,
     "DisableProfileImport": true,
     "DisableSetDesktopBackground": true,
     "DisableFormHistory": true,
@@ -417,8 +492,8 @@ ${PW_JSON}    "SearchSuggestEnabled": false,
     "PopupBlocking": { "Default": true, "Locked": false },
 
     "FirefoxHome": {
-      "Pocket": false,
-      "SponsoredPocket": false,
+      "Stories": false,
+      "SponsoredStories": false,
       "SponsoredTopSites": false
     },
     "FirefoxSuggest": {
@@ -440,7 +515,7 @@ ${PW_JSON}    "SearchSuggestEnabled": false,
     "OverrideFirstRunPage": "",
     "OverridePostUpdatePage": "",
 
-    "Preferences": {${WEBRTC_PREFS}
+    "Preferences": {${WEBRTC_PREFS}${HISTORY_PREFS}
       "network.predictor.enabled":            { "Value": false, "Status": "locked" },
       "network.dns.disablePrefetch":          { "Value": true,  "Status": "locked" },
       "privacy.globalprivacycontrol.enabled": { "Value": true,  "Status": "locked" },
@@ -509,8 +584,19 @@ if [[ "$DRY" != "1" ]]; then
     printf '#!/usr/bin/env bash\n# Откат политик Firefox, прогон %s\nset -u\n' "$TS" > "$ROLLBACK"
 fi
 
+NEW_DIRS=(); FIRST_RUN=0
+[[ -e "${STATE_DIR}/files" ]] || FIRST_RUN=1
 for dst in "${TARGETS[@]}"; do
-    run mkdir -p "$(dirname "$dst")"
+    dd="$(dirname "$dst")"
+    for d in "$(dirname "$dd")" "$dd"; do
+        [[ -d "$d" || "$DRY" == "1" ]] || NEW_DIRS+=("$d")
+    done
+    run mkdir -p "$dd"
+    if [[ -e "$dst" ]] && ! is_ours "$dst"; then
+        warn "$dst уже существует и записан не этим скриптом: он будет ЗАМЕНЁН целиком"
+        warn "прежние политики перестанут действовать; --remove вернёт этот файл на место"
+        [[ "$DRY" == "1" ]] || { mkdir -p "$STATE_DIR"; cp -a "$dst" "${STATE_DIR}/orig$(flat "$dst")"; }
+    fi
     if [[ -e "$dst" ]]; then
         if [[ "$DRY" == "1" ]]; then
             dry "бэкап $dst"
@@ -530,6 +616,8 @@ for dst in "${TARGETS[@]}"; do
         printf '%s\n' "$POLICY_JSON" > "$dst"
         chown root:root "$dst"; chmod 644 "$dst"
         chown root:root "$(dirname "$dst")"; chmod 755 "$(dirname "$dst")"
+        mkdir -p "$STATE_DIR"
+        grep -qsxF "$dst" "${STATE_DIR}/files" || echo "$dst" >> "${STATE_DIR}/files"
         ok "записан $dst"
     fi
 done
@@ -540,6 +628,11 @@ if [[ "$DRY" == "1" ]]; then
     exit 0
 fi
 
+{
+    for ((i=${#NEW_DIRS[@]}-1; i>=0; i--)); do printf 'rmdir "%s" 2>/dev/null\n' "${NEW_DIRS[i]}"; done
+    [[ "$FIRST_RUN" == "1" ]] && printf 'rm -rf "%s"; rmdir "%s" 2>/dev/null\n' "$STATE_DIR" "${STATE_DIR%/*}"
+    echo 'exit 0'
+} >> "$ROLLBACK"
 chmod +x "$ROLLBACK" 2>/dev/null
 
 # --- контроль прав ----------------------------------------------------------
@@ -574,7 +667,7 @@ else
     printf '  uBlock Origin: не ставится (--no-ublock)\n'
 fi
 printf '  DevTools: %s\n' "$([[ "$ALLOW_DEVTOOLS" == "1" ]] && echo 'разрешены' || echo 'ЗАПРЕЩЕНЫ')"
-printf '  Очистка истории: %s\n' "$([[ "$LOCK_HISTORY" == "1" ]] && echo 'кнопка Забыть убрана' || echo 'разрешена')"
+printf '  Очистка истории: %s\n' "$([[ "$LOCK_HISTORY" == "1" ]] && echo 'автоочистка запрещена, вручную через меню можно' || echo 'разрешена')"
 printf '  Приватный режим: %s\n' "$([[ "$BLOCK_PRIVATE" == "1" ]] && echo 'отключён' || echo 'доступен')"
 printf '  Менеджер паролей: %s\n' "$([[ "$BLOCK_PASSWORDS" == "1" ]] && echo 'отключён (встроенный)' || echo 'доступен')"
 [[ "$WITH_BITWARDEN" == "1" ]] && printf '  Bitwarden: установлен принудительно (bitwarden.com)\n'
