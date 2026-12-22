@@ -36,17 +36,34 @@
 #    * расширенные audit-правила: pam, sshd_config, systemd, nsswitch, pkexec
 #    * отчёт о состоянии логирования в audit-режиме
 #
+#  v2.1 — исправлено по итогам прогонов на живой 26.04.1 с GNOME
+#  (применение, перезагрузка, откат, сверка /etc с исходным):
+#    * auditd: KEEP_LOGS игнорирует num_logs, и журнал рос до заполнения
+#      диска. Теперь ROTATE — лимит 64 МБ x 10 действительно действует
+#    * откат: созданные файлы возвращались недописанными, каталоги cron
+#      копировались сами в себя, права и правила ufw не восстанавливались
+#    * ZS_ENABLE_*/ZS_TUNE_* из окружения молча игнорировались
+#    * детект GUI: graphical.target стоит и на Ubuntu Server
+#    * ssh.socket больше не перезапускается: порт не меняется, хватает reload
+#    * ssh: 2FA через keyboard-interactive не отключается
+#    * kdump: kexec_load_disabled не ставится, если kdump включён
+#    * redirects отключаются и на уже поднятых интерфейсах, а не после ребута
+#    * ufw: показывает, какие службы станут недоступны; --allow-ports
+#    * опечатка в --only/--skip — ошибка, а не «ничего не сделано»
+#
 #  Использование:
 #    sudo ./zavetsec-harden-2604-desktop.sh                # dry-run (по умолчанию)
 #    sudo ./zavetsec-harden-2604-desktop.sh --audit        # только проверка + отчёт
 #    sudo ./zavetsec-harden-2604-desktop.sh --apply        # применить
 #    sudo ./zavetsec-harden-2604-desktop.sh --apply --enable-firewall
+#    sudo ./zavetsec-harden-2604-desktop.sh --apply --enable-firewall --allow-ports 80,1714:1764/udp
+#    sudo ZS_TUNE_AUDIT_VERBOSE=1 ./zavetsec-harden-2604-desktop.sh --apply
 #    sudo ./zavetsec-harden-2604-desktop.sh --only journald,auditd --apply
 #    sudo bash <state-dir>/rollback.sh                     # откатить прогон
 # ============================================================================
 set -uo pipefail
 
-ZSVER="2.0-desktop-2604"
+ZSVER="2.1-desktop-2604"
 
 # printf в bash выравнивает поля по БАЙТАМ, а кириллица — 2 байта на символ,
 # из-за чего таблицы разъезжались. Считаем длину в символах: для этого нужна
@@ -72,7 +89,7 @@ fi
 
 # --- Состояние --------------------------------------------------------------
 MODE="dryrun"
-ONLY=""; SKIP=""; DETECT_ONLY=0; FORCE=0; WANT_FW=0
+ONLY=""; SKIP=""; DETECT_ONLY=0; FORCE=0; WANT_FW=0; ALLOW_PORTS="${ZS_TUNE_ALLOW_PORTS:-}"
 REPORT_DIR="."; FMT="both"
 RUN_TS="$(date +%Y%m%d-%H%M%S)"
 STATE_DIR="/var/log/zavetsec-harden/${RUN_TS}"
@@ -107,17 +124,27 @@ run()   { if is_apply; then "$@"; else log DRY "выполнил бы: $*"; retu
 run_q() { if is_apply; then "$@" >/dev/null 2>&1; else log DRY "выполнил бы: $*"; return 0; fi; }
 add_rollback() { is_apply || return 0; printf '%s\n' "$*" >> "$ROLLBACK"; }
 
+declare -A TOUCHED=()    # запоминаем первое состояние пути: одно действие отката на путь
 backup() {
     local f="$1"; [[ -e "$f" ]] || return 0; is_apply || return 0
+    [[ -n "${TOUCHED[$f]:-}" ]] && return 0
+    TOUCHED[$f]=1
     local dest="${BACKUP_DIR}${f}"
-    if [[ ! -e "$dest" ]]; then
-        mkdir -p "$(dirname "$dest")"
-        cp -a --preserve=all "$f" "$dest" 2>/dev/null || cp -p "$f" "$dest"
-        printf 'cp -a --preserve=all "%s" "%s" && echo "restored %s"\n' "$dest" "$f" "$f" >> "$ROLLBACK"
-        log INFO "бэкап: $f"
-    fi
+    mkdir -p "$(dirname "$dest")"
+    cp -a "$f" "$dest" || { log ERR "не удалось сделать бэкап $f"; return 1; }
+    printf 'cp -a "%s" "%s" && echo "restored %s"\n' "$dest" "$f" "$f" >> "$ROLLBACK"
+    log INFO "бэкап: $f"
 }
-backup_created() { is_apply || return 0; printf 'rm -f "%s" && echo "removed %s"\n' "$1" "$1" >> "$ROLLBACK"; }
+backup_created() { # до этого прогона пути не было
+    is_apply || return 0
+    [[ -n "${TOUCHED[$1]:-}" ]] && return 0
+    TOUCHED[$1]=1
+    printf 'rm -f "%s" && echo "removed %s"\n' "$1" "$1" >> "$ROLLBACK"
+}
+save_mode() { # владелец и права пути (для каталогов — рекурсивно)
+    is_apply && [[ -e "$1" ]] || return 0
+    find "$1" -printf 'chown %U:%G "%p" 2>/dev/null; chmod %m "%p" 2>/dev/null\n' >> "$ROLLBACK"
+}
 
 # ============================================================================
 #  ИДЕМПОТЕНТНЫЕ ПРАВКИ КОНФИГОВ
@@ -270,9 +297,18 @@ a_kv() {
     val="$(echo "$line" | sed -E "s/^[[:space:]]*${3}[[:space:]]*=?[[:space:]]*//" | sed 's/#.*//; s/[[:space:]]*$//')"
     _cmp "$1" config "$3" "$4" "$val" "${2##*/}"
 }
-a_sshd_init() { [[ "$(id -u)" -eq 0 ]] && command -v sshd >/dev/null 2>&1 && SSHD_EFFECTIVE="$(sshd -T 2>/dev/null)"; }
+sshd_effective() { # sshd -T требует /run/sshd, которого может не быть до первого подключения
+    local made=0; [[ -d /run/sshd ]] || { mkdir -m 755 /run/sshd 2>/dev/null && made=1; }
+    sshd -T 2>/dev/null
+    [[ $made == 1 ]] && rmdir /run/sshd 2>/dev/null; return 0
+}
+a_sshd_init() {
+    [[ "$(id -u)" -eq 0 ]] && command -v sshd >/dev/null 2>&1 || return 0
+    SSHD_EFFECTIVE="$(sshd_effective)"
+}
 a_sshd() {
     command -v sshd >/dev/null 2>&1 || { chk SKIP "$1" ssh "$2" "$3" "sshd нет"; return; }
+    [[ -z "$SSHD_EFFECTIVE" && "$(id -u)" -eq 0 ]] && { chk FAIL "$1" ssh "$2" "$3" "sshd -T не отработал"; return; }
     [[ -z "$SSHD_EFFECTIVE" ]] && { chk SKIP "$1" ssh "$2" "$3" "нужен root"; return; }
     local v got want
     v="$(printf '%s\n' "$SSHD_EFFECTIVE" | awk -v k="$2" '$1==k{$1="";sub(/^ /,"");print;exit}')"
@@ -321,7 +357,10 @@ detect() {
     { command -v aa-status >/dev/null 2>&1 || [[ -d /sys/kernel/security/apparmor ]]; } && AA="apparmor"
 
     HAS_GUI="no"
-    { systemctl get-default 2>/dev/null | grep -q graphical; } && HAS_GUI="yes"
+    # graphical.target — цель по умолчанию и на Ubuntu Server, она ни о чём не говорит
+    [[ -e /etc/systemd/system/display-manager.service ]] && HAS_GUI="yes"
+    compgen -G "/usr/share/wayland-sessions/*.desktop" >/dev/null && HAS_GUI="yes"
+    compgen -G "/usr/share/xsessions/*.desktop" >/dev/null && HAS_GUI="yes"
     { apt_installed ubuntu-desktop || apt_installed ubuntu-desktop-minimal; } && HAS_GUI="yes"
     [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && HAS_GUI="yes"
 
@@ -436,7 +475,9 @@ mod_sysctl-kernel() {
     set_sysctl_max kernel.dmesg_restrict 1
     set_sysctl_max kernel.perf_event_paranoid 3
     set_sysctl_max kernel.randomize_va_space 2
-    set_sysctl kernel.kexec_load_disabled 1
+    if svc_enabled kdump-tools; then
+        log INFO "kdump включён — kexec_load_disabled не ставлю (иначе дамп ядра не загрузится)"
+    else set_sysctl kernel.kexec_load_disabled 1; fi
     set_sysctl kernel.core_uses_pid 1
     set_sysctl dev.tty.ldisc_autoload 0
     set_sysctl_max fs.protected_hardlinks 1
@@ -513,6 +554,16 @@ mod_sysctl-network() {
     local pr; for pr in $(tune NET_PROTO_BLACKLIST "dccp rds tipc"); do disable_module "$pr"; done
     log INFO "sctp НЕ блокируется (используется WebRTC и телеком-софтом)"
     apply_sysctl
+    # conf/all не действует на уже поднятые интерфейсы (ядро берёт ИЛИ),
+    # поэтому выставляем их сразу, а не после перезагрузки
+    if is_apply; then
+        local c k; for c in /proc/sys/net/ipv4/conf/*/ /proc/sys/net/ipv6/conf/*/; do
+            for k in accept_redirects secure_redirects send_redirects accept_source_route; do
+                [[ -w "$c$k" ]] && echo 0 >"$c$k" 2>/dev/null
+            done
+        done
+    fi
+    return 0
 }
 
 mod_journald() {
@@ -522,7 +573,6 @@ mod_journald() {
     if [[ ! -d /var/log/journal ]]; then
         run mkdir -p /var/log/journal
         run_q systemd-tmpfiles --create --prefix /var/log/journal
-        backup_created /var/log/journal
         log OK "создан /var/log/journal (журнал станет persistent)"
         record "mkdir /var/log/journal"
     else log OK "/var/log/journal уже есть"; fi
@@ -568,7 +618,7 @@ mod_auditd() {
     if [[ -f "$AC" ]]; then
         set_kv "$AC" max_log_file "$(tune AUDIT_MAXFILE 64)" " = "
         set_kv "$AC" num_logs     "$(tune AUDIT_NUMLOGS 10)" " = "
-        set_kv "$AC" max_log_file_action KEEP_LOGS " = "
+        set_kv "$AC" max_log_file_action ROTATE " = "   # KEEP_LOGS игнорирует num_logs и растёт без предела
         set_kv "$AC" space_left 512 " = "
         set_kv "$AC" space_left_action SYSLOG " = "
         set_kv "$AC" admin_space_left 256 " = "
@@ -596,6 +646,7 @@ mod_auditd() {
     cat <<EOF
 ## ZavetSec-Harden :: Ubuntu 26.04 desktop :: базовые правила аудита
 -D
+-c
 -b 8192
 -f 1
 --backlog_wait_time 60000
@@ -691,6 +742,7 @@ EOF
     else
         log DRY "установил бы auditd, записал ${RF}, augenrules --load, перезапустил auditd (-e ${E})"
     fi
+    return 0
 }
 
 mod_ssh() {
@@ -731,12 +783,16 @@ mod_ssh() {
 
     # ВАЖНО: PasswordAuthentication НЕ трогаем. Отключение паролей без
     # проверенного ключа — самый частый способ отрезать себе доступ.
-    { cat <<EOF
+    local KBDLINE="KbdInteractiveAuthentication no"
+    if grep -qiE '^authenticationmethods .*keyboard-interactive' <<<"$(sshd_effective)" \
+       || grep -rqsE '^[^#]*pam_(google_authenticator|oath|duo|u2f)' /etc/pam.d/sshd; then
+        KBDLINE=""; log WARN "для SSH настроен второй фактор — keyboard-interactive оставлен"
+    fi
+    write_managed "$DROPIN" < <(cat <<EOF
 # Managed by ZavetSec-Harden (26.04 desktop). Do not edit by hand.
-# Generated: $(_ts)
 PermitRootLogin ${PR}
 PermitEmptyPasswords no
-KbdInteractiveAuthentication no
+${KBDLINE}
 MaxAuthTries ${MA}
 LoginGraceTime ${GR}
 ClientAliveInterval ${AI}
@@ -753,7 +809,7 @@ Banner /etc/issue.net
 EOF
     [[ -n "$KEX"  ]] && echo "KexAlgorithms ${KEX}"
     [[ -n "$CIPH" ]] && echo "Ciphers ${CIPH}"
-    [[ -n "$MACS" ]] && echo "MACs ${MACS}"; } | write_managed "$DROPIN"
+    [[ -n "$MACS" ]] && echo "MACs ${MACS}")
 
     # баннер для сети — /etc/issue (консольный) НЕ трогаем, там escape-коды getty
     write_managed /etc/issue.net <<'EOF'
@@ -762,16 +818,12 @@ EOF
 
     if is_apply; then
         local SSHD_ERR="${STATE_DIR}/sshd_t.err"
+        mkdir -p -m 755 /run/sshd
         if sshd -t 2>"$SSHD_ERR"; then
             log OK "sshd -t прошёл"
-            if [[ "$SSH_SOCKET" == "yes" ]]; then
-                systemctl daemon-reload 2>/dev/null
-                systemctl restart ssh.socket 2>/dev/null \
-                    && log OK "ssh.socket перезапущен (активные сессии не тронуты)" \
-                    || log WARN "перезапустите ssh.socket вручную"
-            else
-                systemctl reload ssh 2>/dev/null && log OK "ssh перезагружен" || log WARN "перезагрузите ssh вручную"
-            fi
+            if svc_active ssh.service; then
+                systemctl reload ssh.service 2>/dev/null && log OK "ssh перечитал настройки (сессии не тронуты)" || log WARN "перезагрузите ssh вручную"
+            else log OK "sshd возьмёт новые настройки при следующем подключении"; fi
         else
             log ERR "sshd -t НЕ ПРОШЁЛ — откатываю drop-in:"
             while read -r l; do log ERR "  $l"; done <"$SSHD_ERR"
@@ -779,7 +831,7 @@ EOF
             if [[ -f "$bkp" ]]; then cp -a "$bkp" "$DROPIN"; log WARN "восстановлен прежний drop-in"
             else rm -f "$DROPIN"; log WARN "drop-in удалён, sshd остался рабочим"; fi
         fi
-    else log DRY "проверил бы sshd -t и перезапустил ssh.socket"; fi
+    else log DRY "проверил бы sshd -t и перечитал настройки ssh"; fi
 }
 
 mod_auth() {
@@ -832,6 +884,7 @@ mod_filesystem() {
         else
             backup /etc/fstab
             ensure_line /etc/fstab "tmpfs   /dev/shm   tmpfs   ${OPTS}   0 0"
+            add_rollback "mount -o remount,exec /dev/shm"
             if is_apply; then
                 if mount -o "remount,${OPTS#defaults,}" /dev/shm >/dev/null 2>&1; then
                     log OK "/dev/shm перемонтирован (${OPTS})"
@@ -981,7 +1034,7 @@ EOF
     # пользователей. Ограничиваемся правами на каталоги cron.
     local d
     for d in /etc/crontab /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly; do
-        [[ -e "$d" ]] && { backup "$d" 2>/dev/null; run chmod -R go-rwx "$d" 2>/dev/null || true; }
+        [[ -e "$d" ]] && { save_mode "$d"; run chmod -R go-rwx "$d" 2>/dev/null || true; }
     done
     log OK "права на cron-каталоги ужесточены (allow-list НЕ создаётся)"
 
@@ -1024,13 +1077,28 @@ EOF
         else log OK "/etc/sudoers.d уже 750"; fi
     fi
 
+    local f
+    for f in /etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/ssh/sshd_config; do save_mode "$f"; done
     run chmod 644 /etc/passwd 2>/dev/null; run chmod 644 /etc/group 2>/dev/null
     [[ -f /etc/ssh/sshd_config ]] && run chmod 600 /etc/ssh/sshd_config 2>/dev/null
-    local f
     for f in /etc/shadow /etc/gshadow; do
         [[ -e "$f" ]] || continue
         run chown root:shadow "$f" 2>/dev/null; run chmod 640 "$f" 2>/dev/null
         log OK "права 640 root:shadow на $f"
+    done
+}
+
+exposed_ports() { # порты, доступные снаружи, кроме ssh, --allow-ports и mDNS
+    command -v ss >/dev/null 2>&1 || return 0
+    ss -Htulnp 2>/dev/null | awk '{n=split($5,a,":"); p=a[n]; h=substr($5,1,length($5)-length(p)-1);
+        if (h ~ /^(127\.|\[::1\]|\[::ffff:127\.)/ || h ~ /%/) next
+        q="?"; if (match($0,/\(\("[^"]+"/)) q=substr($0,RSTART+3,RLENGTH-4); print p"/"$1"="q}' | sort -u |
+    while IFS='=' read -r pp proc; do
+        [[ " $SSH_PORTS " == *" ${pp%/*} "* && "$pp" == */tcp ]] && continue
+        [[ ",${ALLOW_PORTS// /,}," == *",${pp},"* || ",${ALLOW_PORTS// /,}," == *",${pp%/*},"* ]] && continue
+        [[ "$pp" == "5353/udp" ]] && continue     # mDNS ufw пропускает сам
+        [[ "$proc" == "dhclient" || "$pp" == "68/udp" || "$pp" == "546/udp" ]] && continue
+        echo "$pp($proc)"
     done
 }
 
@@ -1041,6 +1109,11 @@ mod_firewall() {
         return 0
     fi
     risk HIGH "включаю ufw с default deny incoming. Держите открытой вторую сессию."
+    if svc_active firewalld || { svc_active nftables && [[ "$FW" != "ufw-active" ]]; }; then
+        log WARN "файрволом уже управляет firewalld/nftables — ufw поверх него НЕ включаю"; return 0
+    fi
+    local EXP; EXP="$(exposed_ports | xargs)"
+    [[ -n "$EXP" && "$FW" != "ufw-active" ]] && risk HIGH "снаружи станут НЕДОСТУПНЫ: ${EXP}. Оставить: --allow-ports, например --allow-ports 80,443"
     apt_install ufw
     command -v ufw >/dev/null 2>&1 || { log WARN "ufw недоступен — модуль прерван"; return 0; }
 
@@ -1052,6 +1125,15 @@ mod_firewall() {
     else
         add_rollback "ufw --force disable; echo \"ufw выключен (до прогона был неактивен)\""
     fi
+
+    # политики по умолчанию лежат в /etc/default/ufw, правила — в user*.rules
+    [[ "$FW" == "ufw-active" ]] || { backup /etc/ufw/user.rules; backup /etc/ufw/user6.rules; backup /etc/ufw/ufw.conf; }
+    backup /etc/default/ufw
+    [[ "$FW" == "ufw-active" ]] && add_rollback "ufw reload >/dev/null 2>&1"
+    local ap; for ap in ${ALLOW_PORTS//,/ }; do
+        [[ "$ap" =~ ^[0-9]+(:[0-9]+/(tcp|udp)|/(tcp|udp))?$ ]] || { log ERR "--allow-ports: неверный порт '$ap'"; continue; }
+        run_q ufw allow "$ap" && log OK "разрешён: $ap"
+    done
 
     if [[ "$HAS_SSHD" == "yes" && -n "$SSH_PORTS" ]]; then
         log INFO "оставляю открытыми SSH-порт(ы): $SSH_PORTS"
@@ -1087,6 +1169,7 @@ mod_firewall() {
     is_apply && log OK "ufw: deny incoming, allow outgoing, логирование $(tune UFW_LOGLEVEL medium)"
     record "ufw enabled"
     [[ "$HAS_VIRT" == "yes" ]] && risk MED "Docker обходит ufw через собственные цепочки nftables — опубликованные порты контейнеров он НЕ закроет"
+    return 0
 }
 
 # ============================================================================
@@ -1131,11 +1214,12 @@ audit_auditd() {
     else chk FAIL HIGH logging "правила ZavetSec" есть нет; fi
     a_kv MED /etc/audit/auditd.conf max_log_file "$(tune AUDIT_MAXFILE 64)"
     a_kv MED /etc/audit/auditd.conf num_logs "$(tune AUDIT_NUMLOGS 10)"
-    a_kv MED /etc/audit/auditd.conf max_log_file_action KEEP_LOGS
+    a_kv MED /etc/audit/auditd.conf max_log_file_action ROTATE
     if [[ "$(id -u)" -eq 0 ]] && command -v auditctl >/dev/null 2>&1; then
         local n; n="$(auditctl -l 2>/dev/null | grep -c . )"; n="${n:-0}"
-        if [[ "$n" -gt 10 ]]; then chk PASS HIGH logging "загруженных правил" ">10" "$n"
-        else chk FAIL HIGH logging "загруженных правил" ">10" "$n"; fi
+        local want=10; [[ -f /etc/audit/rules.d/99-zavetsec.rules ]] && want="$(grep -c '^-[aw]' /etc/audit/rules.d/99-zavetsec.rules)"
+        if [[ "$n" -ge "$want" ]]; then chk PASS HIGH logging "загруженных правил" ">=${want}" "$n"
+        else chk FAIL HIGH logging "загруженных правил" ">=${want}" "$n"; fi
     else chk SKIP HIGH logging "загруженных правил" ">10" "нужен root"; fi
 }
 audit_ssh() {
@@ -1287,6 +1371,7 @@ in_csv() { [[ ",$2," == *",$1,"* ]]; }
 while [[ $# -gt 0 ]]; do case "$1" in
     --apply) MODE="apply";; --dry-run) MODE="dryrun";; --check|--audit) MODE="audit";;
     --enable-firewall) WANT_FW=1;;
+    --allow-ports) ALLOW_PORTS="$2"; shift;; --allow-ports=*) ALLOW_PORTS="${1#*=}";;
     --report-dir) REPORT_DIR="$2"; shift;; --report-dir=*) REPORT_DIR="${1#*=}";;
     --format) FMT="$2"; shift;; --format=*) FMT="${1#*=}";;
     --only) ONLY="$2"; shift;; --only=*) ONLY="${1#*=}";;
@@ -1299,15 +1384,39 @@ while [[ $# -gt 0 ]]; do case "$1" in
     *) echo "неизвестный аргумент: $1" >&2; exit 2;;
 esac; shift; done
 
-if [[ "$MODE" == "apply" ]]; then
-    if ! mkdir -p "${STATE_DIR}/backup" 2>/dev/null; then
-        STATE_DIR="${TMPDIR:-/tmp}/zavetsec-harden/${RUN_TS}"
-        mkdir -p "${STATE_DIR}/backup" 2>/dev/null || { echo "ОШИБКА: не создать каталог состояния" >&2; exit 1; }
-        STATE_DIR_FALLBACK=1
-    fi
+for m in ${ONLY//,/ } ${SKIP//,/ }; do
+    [[ " ${MODULES[*]} " == *" $m "* ]] || { echo "неизвестный модуль: $m (список: --list)" >&2; exit 2; }
+done
+if [[ "$MODE" == "apply" && "$DETECT_ONLY" == "0" ]]; then
+    [[ "$(id -u)" -eq 0 ]] || { echo "режим --apply требует root. Запустите через sudo." >&2; exit 1; }
+    (umask 077; mkdir -p "${STATE_DIR}/backup") || { echo "ОШИБКА: не создать каталог состояния ${STATE_DIR}" >&2; exit 1; }
     BACKUP_DIR="${STATE_DIR}/backup"; LOG_FILE="${STATE_DIR}/harden.log"
     CHANGES="${STATE_DIR}/changes.log"; ROLLBACK="${STATE_DIR}/rollback.sh"
-    printf '#!/usr/bin/env bash\n# Автооткат прогона %s\nset -u\n' "$RUN_TS" > "$ROLLBACK"
+cat >"$ROLLBACK" <<EOF
+#!/usr/bin/env bash
+# Автооткат прогона ${RUN_TS}
+[[ "\$(id -u)" -eq 0 ]] || { echo "нужен root" >&2; exit 1; }
+finish() { # сработает, даже если применение было прервано на середине
+    systemctl daemon-reload 2>/dev/null
+    sysctl --system >/dev/null 2>&1
+    systemctl restart systemd-journald >/dev/null 2>&1
+    command -v augenrules >/dev/null 2>&1 && augenrules --load >/dev/null 2>&1
+    systemctl restart auditd >/dev/null 2>&1
+    if command -v sshd >/dev/null 2>&1; then
+        mkdir -p -m 755 /run/sshd
+        if sshd -t; then systemctl reload ssh.service 2>/dev/null; else echo "ВНИМАНИЕ: sshd -t с ошибкой, ssh не перечитан"; fi
+    fi
+    echo
+    echo "Откат ЭТОГО прогона завершён."
+    echo "ЗАМЕЧАНИЯ:"
+    echo " * ПЕРЕЗАГРУЗИТЕСЬ: параметры ядра до этого сохранят текущие значения"
+    echo " * установленные пакеты (auditd, sysstat, unattended-upgrades...) остаются"
+    echo " * /var/log/journal не удаляется: там уже лежат ваши логи"
+    echo " * откат ПОПРОГОННЫЙ: если применяли несколько раз, запускайте rollback.sh"
+    echo "   от новых к старым"
+}
+trap finish EXIT
+EOF
 else
     BACKUP_DIR=""; LOG_FILE="/dev/null"; ROLLBACK="/dev/null"
     CHANGES="$(mktemp /tmp/zs-changes.XXXXXX)"
@@ -1315,8 +1424,6 @@ else
 fi
 
 banner
-[[ "${STATE_DIR_FALLBACK:-0}" == "1" ]] && log INFO "каталог состояния: ${STATE_DIR} (в /var/log нет прав)"
-[[ "$MODE" == "apply" && "$(id -u)" -ne 0 ]] && die "режим --apply требует root. Запустите через sudo."
 [[ "$(id -u)" -ne 0 ]] && log WARN "не root — детект работает, часть проверок будет пропущена"
 
 detect
@@ -1334,7 +1441,10 @@ fi
 print_detect
 [[ "$DETECT_ONLY" == "1" ]] && { log INFO "только детект — выход."; exit 0; }
 
+# ZS_* из окружения важнее профиля (sudo ZS_TUNE_X=1 ./скрипт)
+declare -A ENV_ZS=(); for v in $(compgen -e); do [[ "$v" == ZS_* ]] && ENV_ZS[$v]="${!v}"; done
 load_profile
+for v in "${!ENV_ZS[@]}"; do printf -v "$v" '%s' "${ENV_ZS[$v]}"; log INFO "задано вручную: ${v}=${ENV_ZS[$v]}"; done
 log INFO "профиль: ${C_YEL}desktop-2604${C_RST}   ufw: ${C_YEL}$([[ "$WANT_FW" == "1" ]] && echo "будет включён" || echo "не трогается")${C_RST}"
 echo
 
@@ -1375,6 +1485,10 @@ fi
 
 if [[ "$MODE" == "apply" ]]; then
     log WARN "РЕЖИМ ПРИМЕНЕНИЯ. Бэкапы: ${BACKUP_DIR}"
+    if enabled FIREWALL && [[ "$FW" != "ufw-active" ]]; then
+        exp="$(exposed_ports | xargs)"
+        [[ -n "$exp" ]] && log WARN "файрвол закроет снаружи: ${exp} — чтобы оставить, добавьте --allow-ports"
+    fi
     if [[ -t 0 ]]; then
         read -r -p "  Продолжить? [введите YES]: " a
         [[ "$a" == "YES" ]] || die "отменено."
@@ -1393,24 +1507,7 @@ for m in "${MODULES[@]}"; do
 done
 CURMOD="core"
 
-if [[ "$MODE" == "apply" ]]; then
-    cat >>"$ROLLBACK" <<'RBEOF'
-# --- финал ---
-sysctl --system >/dev/null 2>&1 || true
-systemctl restart systemd-journald >/dev/null 2>&1 || true
-command -v augenrules >/dev/null 2>&1 && augenrules --load >/dev/null 2>&1 || true
-echo
-echo "Откат ЭТОГО прогона завершён."
-echo "ЗАМЕЧАНИЯ:"
-echo " * параметры ядра и загруженные правила аудита сохранят текущие значения"
-echo "   до ПЕРЕЗАГРУЗКИ — перезагрузитесь, чтобы завершить откат"
-echo " * установленные пакеты (auditd, sysstat, unattended-upgrades...) остаются"
-echo " * /var/log/journal не удаляется: там уже лежат ваши логи"
-echo " * откат ПОПРОГОННЫЙ: если применяли несколько раз, запускайте rollback.sh"
-echo "   от новых к старым"
-RBEOF
-    chmod +x "$ROLLBACK" 2>/dev/null || true
-fi
+[[ "$MODE" == "apply" ]] && chmod 700 "$ROLLBACK"
 
 printf '%s\n' "${C_BLD}${C_GRN}  ИТОГ${C_RST}"
 n=0; [[ -f "$CHANGES" ]] && n="$(wc -l <"$CHANGES" | tr -d ' ')"

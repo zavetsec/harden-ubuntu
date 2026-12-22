@@ -392,6 +392,17 @@ Two implementation details worth knowing, both earned the hard way:
 
 ---
 
+## Ubuntu 26.04 desktop
+
+`zavetsec-harden-2604-desktop.sh` is a separate, gentler script for 26.04 LTS desktops (output in Russian). It leaves printing, Bluetooth, USB, containers and VPNs alone, does not touch `PasswordAuthentication`, and enables ufw only on request. It adds persistent journald, auditd with a real size limit, and supports sudo-rs and the post-quantum SSH key exchange.
+
+```bash
+sudo ./zavetsec-harden-2604-desktop.sh                 # dry-run
+sudo ./zavetsec-harden-2604-desktop.sh --audit         # report only
+sudo ./zavetsec-harden-2604-desktop.sh --apply
+sudo ./zavetsec-harden-2604-desktop.sh --apply --enable-firewall --allow-ports 80,443
+```
+
 ## Rollback
 
 Every `--apply` run creates a timestamped state directory with backups, a log, a change list, and a rollback script (audit and dry-run runs create nothing — no empty-rollback clutter):
