@@ -29,7 +29,12 @@
 # ============================================================================
 set -uo pipefail
 
-ZSVER="1.6-ubuntu"
+ZSVER="1.6.1-ubuntu"
+# v1.6.1 = full apply/reboot/rollback run on Ubuntu 26.04 Server:
+#   * sudo-rs (default since 25.10) rejects "Defaults logfile", so the whole
+#     sudo drop-in was dropped. It now gets use_pty only; sudo-rs logs every
+#     command to the journal
+#   * no warning about /tmp when it already has the wanted mount options
 # v1.6 = fixes found by apply/reboot/rollback runs on 20.04, 22.04 and 24.04 VMs:
 #   * ssh: PasswordAuthentication is no longer written unless passwords are being
 #     disabled. The old line forced "yes" and re-enabled password logins on
@@ -1020,7 +1025,12 @@ mod_filesystem() {
         fi
     fi
     local TO="nodev,nosuid"; [[ "$NOEXEC" == "1" ]] && { TO="$TO,noexec"; risk MED "noexec /tmp can break apt/snap installers — verify"; }
-    findmnt -rn /tmp >/dev/null 2>&1 && log WARN "/tmp is separate — ensure opts: $TO" || log INFO "/tmp not separate — skipping"
+    local TMPO MISS="" to; TMPO="$(findmnt -rno OPTIONS /tmp 2>/dev/null | tail -1)"
+    if [[ -z "$TMPO" ]]; then log INFO "/tmp not separate — skipping"
+    else
+        for to in ${TO//,/ }; do [[ ",$TMPO," == *",$to,"* ]] || MISS+=" $to"; done
+        [[ -z "$MISS" ]] && log OK "/tmp already has $TO" || log WARN "/tmp is separate — add mount options:$MISS"
+    fi
     log INFO "blacklisting rare filesystems (squashfs kept for snap)"
     local fs; for fs in $(tune FS_BLACKLIST "cramfs freevxfs jffs2 hfs hfsplus udf"); do disable_module "$fs"; done
     if [[ "$(tune DISABLE_USB_STORAGE 0)" == "1" ]]; then risk MED "disabling usb-storage — USB drives won't mount"; disable_module usb-storage
@@ -1162,14 +1172,19 @@ Disconnect IMMEDIATELY if you are not an authorized user.'
             log INFO "visudo not found (sudo not installed?) — skipping sudo hardening"
         else
         local SUDOF=/etc/sudoers.d/99-zavetsec-hardening
-        write_managed "$SUDOF" <<'EOF'
+        local LOGF='Defaults logfile="/var/log/sudo.log"'
+        if sudo -V 2>/dev/null | grep -i 'sudo-rs' >/dev/null; then
+            LOGF="# sudo-rs has no logfile option: commands are logged to the journal (journalctl -t sudo)"
+            log INFO "sudo-rs detected — logfile option not supported, using the journal"
+        fi
+        write_managed "$SUDOF" <<EOF
 Defaults use_pty
-Defaults logfile="/var/log/sudo.log"
+${LOGF}
 EOF
         if is_apply && [[ -f "$SUDOF" ]]; then
             chmod 440 "$SUDOF"
             if visudo -cq -f "$SUDOF" 2>/dev/null && visudo -cq 2>/dev/null; then
-                log OK "sudoers hardening valid (use_pty, logfile)"
+                log OK "sudoers hardening valid"
             else
                 rm -f "$SUDOF"
                 log ERR "visudo rejected ${SUDOF} — removed, sudo left untouched"

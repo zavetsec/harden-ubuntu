@@ -3,11 +3,11 @@
 **Single-file Ubuntu security hardening and compliance audit — no Ansible, no Python, no dependencies.**
 
 ![shell](https://img.shields.io/badge/shell-bash%204%2B-1f2937)
-![ubuntu](https://img.shields.io/badge/Ubuntu-20.04%20%7C%2022.04%20%7C%2024.04-e95420)
+![ubuntu](https://img.shields.io/badge/Ubuntu-20.04%20%7C%2022.04%20%7C%2024.04%20%7C%2026.04-e95420)
 ![mode](https://img.shields.io/badge/default-dry--run%20(safe)-00cc6a)
 ![deps](https://img.shields.io/badge/dependencies-none-2ea043)
 ![license](https://img.shields.io/badge/license-MIT-blue)
-![version](https://img.shields.io/badge/version-1.6-informational)
+![version](https://img.shields.io/badge/version-1.6.1-informational)
 [![lint](https://github.com/zavetsec/harden-ubuntu/actions/workflows/lint.yml/badge.svg)](https://github.com/zavetsec/harden-ubuntu/actions/workflows/lint.yml)
 
 **Highlights**
@@ -19,7 +19,7 @@
 - ✅ Role-aware profiles (server / workstation / container-host)
 - ✅ Anti-lockout guards on SSH and the firewall
 - ✅ Automatic security patching (`unattended-upgrades`) and `fail2ban` out of the box
-- ✅ Ubuntu 20.04 / 22.04 / 24.04 — Server & Desktop, version-aware (yescrypt, faillock, sshd option names)
+- ✅ Ubuntu 20.04 / 22.04 / 24.04 (Server & Desktop) and 26.04 Server, version-aware (yescrypt, faillock, sshd option names)
 - ✅ Zero external dependencies (just Bash + coreutils)
 
 ![Audit report](docs/report.png)
@@ -28,7 +28,7 @@ A pragmatic, CIS/STIG-aligned baseline you can actually drop onto a box and trus
 
 ```
  11 hardening modules  ·  90+ live audit checks  ·  4 role profiles
- Ubuntu 20.04 / 22.04 / 24.04  ·  one Bash file  ·  zero dependencies
+ Ubuntu 20.04 / 22.04 / 24.04 / 26.04  ·  one Bash file  ·  zero dependencies
  dry-run by default  ·  automatic rollback  ·  TXT + HTML reports
 ```
 
@@ -155,7 +155,7 @@ Being explicit about the boundaries is part of the point: the tool does a well-d
 
 **The script refuses to run on non-Ubuntu systems unless you pass `--force`.** Derivatives (Mint, Pop!_OS, etc.) are detected and allowed with a warning.
 
-- Ubuntu **20.04 / 22.04 / 24.04 LTS** (Server or Desktop)
+- Ubuntu **20.04 / 22.04 / 24.04 LTS** (Server or Desktop), **26.04 LTS** Server. For 26.04 desktops use [the separate script](#ubuntu-2604-desktop)
 - Bash 4+ and coreutils (already present)
 - **root** for `--apply` and for a *complete* audit (`sshd -T`, `ufw`, `auditctl`, file permissions). Detection and a partial audit work without root — and both the console and the reports display a prominent warning that a non-root score is unreliable.
 
@@ -319,7 +319,7 @@ Run order and one-liners:
 | 8 | `services` | Disables profile-listed services (avahi, rpcbind, cups, bluetooth, …), purges legacy cleartext daemons (telnet, rsh, talk, tftp, nis), blacklists uncommon network protocols (`dccp sctp rds tipc`). |
 | 9 | `extras` | `unattended-upgrades` + enforced `20auto-upgrades` (security patching beats half the sysctls combined; opt-out via tune). `fail2ban` with a `jail.local` that survives package updates — a pre-existing user-managed `jail.local` is never touched. `debsums`, `apt-listchanges`, `needrestart`, `libpam-tmpdir`, `acct`, `sysstat` (collection enabled). |
 | 10 | `apparmor` | Ensures AppArmor installed and enabled; reports complain-mode profiles. Never blind-`enforce`s. |
-| 11 | `misc` | Disables core dumps, disables apport (servers), warning banners, cron/at allow-list (flagged as a MED risk — non-root users lose cron unless added), masks Ctrl-Alt-Del, sudo hardening (`use_pty`, `logfile`) validated with `visudo` and auto-removed if rejected, fixes permissions (`/etc/shadow` → `640 root:shadow`, `/etc/sudoers.d` → `750`). |
+| 11 | `misc` | Disables core dumps, disables apport (servers), warning banners, cron/at allow-list (flagged as a MED risk — non-root users lose cron unless added), masks Ctrl-Alt-Del, sudo hardening (`use_pty`, `logfile`; with sudo-rs on 26.04 only `use_pty`, commands go to the journal) validated with `visudo` and auto-removed if rejected, fixes permissions (`/etc/shadow` → `640 root:shadow`, `/etc/sudoers.d` → `750`). |
 
 </details>
 
